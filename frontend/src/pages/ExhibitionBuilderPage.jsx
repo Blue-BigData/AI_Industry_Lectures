@@ -18,15 +18,16 @@ export default function ExhibitionBuilderPage() {
 
   const keywords = state?.keywords
   const [items, setItems] = useState([])
+
   const [title, setTitle] = useState(
     keywords ? `${keywords[0]} 전시` : '',
   )
 
-  // 사진 주소 가져오기
+  const [nickname, setNickname] = useState('')
+
   const getPhotoUrl = (photo) =>
     photo?.url || photo?.thumb_url || photo?.blob_url || ''
 
-  // 키워드 일치 개수 → 퍼센트 합 순으로 추천
   const candidates = useMemo(() => {
     if (!keywords) return []
 
@@ -49,7 +50,6 @@ export default function ExhibitionBuilderPage() {
 
   if (!keywords) return <Navigate to="/" replace />
 
-  // 사진 선택 및 해제
   const toggle = (photoId) => {
     setItems((its) => {
       if (its.some((it) => it.photoId === photoId)) {
@@ -71,7 +71,6 @@ export default function ExhibitionBuilderPage() {
     })
   }
 
-  // 사진 설명 수정
   const setDescription = (photoId, description) =>
     setItems((its) =>
       its.map((it) =>
@@ -79,11 +78,11 @@ export default function ExhibitionBuilderPage() {
       ),
     )
 
-  // 전시장 생성
   const submit = () =>
     create.mutate(
       {
         title: title.trim(),
+        nickname: nickname.trim(),
         centerKeyword: keywords[0],
         keywords,
         rooms: [
@@ -135,6 +134,25 @@ export default function ExhibitionBuilderPage() {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           maxLength={30}
+          placeholder="전시장 이름을 입력하세요"
+          className="w-full rounded bg-neutral-800 px-3 py-2 outline-none"
+        />
+      </section>
+
+      <section>
+        <label
+          htmlFor="nickname"
+          className="mb-1 block text-sm font-semibold"
+        >
+          전시자 닉네임
+        </label>
+
+        <input
+          id="nickname"
+          value={nickname}
+          onChange={(e) => setNickname(e.target.value)}
+          maxLength={20}
+          placeholder="다른 사람에게 보여줄 닉네임을 입력하세요"
           className="w-full rounded bg-neutral-800 px-3 py-2 outline-none"
         />
       </section>
@@ -161,6 +179,7 @@ export default function ExhibitionBuilderPage() {
             return (
               <button
                 key={p.id}
+                type="button"
                 onClick={() => toggle(p.id)}
                 className={`relative aspect-square overflow-hidden rounded-lg ${
                   idx >= 0 ? 'ring-4 ring-amber-300' : ''
@@ -222,15 +241,17 @@ export default function ExhibitionBuilderPage() {
 
       {create.isError && (
         <p className="text-sm text-red-400">
-          저장에 실패했어요.
+          저장에 실패했어요. 서버에서 닉네임 저장을 지원하는지 확인해 주세요.
         </p>
       )}
 
       <button
+        type="button"
         onClick={submit}
         disabled={
           items.length === 0 ||
           !title.trim() ||
+          !nickname.trim() ||
           create.isPending
         }
         className="rounded-lg bg-amber-300 px-6 py-3 font-semibold text-neutral-900 disabled:opacity-30"

@@ -121,7 +121,7 @@ export default function ExhibitionDetailPage() {
             </div>
 
             <p className="font-display text-base italic text-stone-400">
-              curated by {ex.owner} · {items.length} works
+              curated by {ex.nickname} · {items.length} works
             </p>
           </header>
 
