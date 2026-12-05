@@ -13,7 +13,7 @@ import uuid
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from fastapi import HTTPException, UploadFile
 import httpx
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from config import settings
 
@@ -73,8 +73,74 @@ def _ensure_container(client: BlobServiceClient, container_name: str):
     return container_client
 
 
+def _sanitize_original_image(image_bytes: bytes, ext: str) -> bytes:
+    """
+    원본 이미지의 방향을 EXIF 기준으로 바로잡고 메타데이터 없이 다시 인코딩한다.
+
+    JPEG/PNG/WebP/BMP는 이미지 픽셀만 새 파일로 저장한다.
+    GIF는 애니메이션 프레임과 프레임 타이밍을 유지하면서 메타데이터를 제외한다.
+    """
+    try:
+        with Image.open(BytesIO(image_bytes)) as source:
+            image_format = source.format
+            if image_format not in {"JPEG", "PNG", "WEBP", "GIF", "BMP"}:
+                raise HTTPException(status_code=400, detail="지원하지 않는 이미지 형식입니다.")
+
+            output = BytesIO()
+
+            if image_format == "GIF" and getattr(source, "is_animated", False):
+                frames = []
+                durations = []
+                for frame in ImageSequence.Iterator(source):
+                    oriented = ImageOps.exif_transpose(frame.copy()).convert("RGBA")
+                    frames.append(oriented)
+                    durations.append(frame.info.get("duration", 100))
+
+                if not frames:
+                    raise HTTPException(status_code=400, detail="유효한 이미지 파일이 아닙니다.")
+
+                frames[0].save(
+                    output,
+                    format="GIF",
+                    save_all=True,
+                    append_images=frames[1:],
+                    duration=durations,
+                    loop=source.info.get("loop", 0),
+                    disposal=2,
+                    optimize=False,
+                )
+            else:
+                image = ImageOps.exif_transpose(source)
+                save_format = image_format or ext.lstrip(".").upper()
+
+                if save_format == "JPEG":
+                    if image.mode not in ("RGB", "L"):
+                        # JPEG는 투명도를 지원하지 않으므로 흰 배경에 합성한다.
+                        rgba = image.convert("RGBA")
+                        background = Image.new("RGB", rgba.size, (255, 255, 255))
+                        background.paste(rgba, mask=rgba.getchannel("A"))
+                        image = background
+                    image.save(output, format="JPEG", quality=95, optimize=True)
+                elif save_format == "WEBP":
+                    image.save(output, format="WEBP", quality=95, method=6)
+                elif save_format == "PNG":
+                    image.save(output, format="PNG", optimize=True)
+                elif save_format == "BMP":
+                    if image.mode not in ("RGB", "RGBA"):
+                        image = image.convert("RGB")
+                    image.save(output, format="BMP")
+                else:
+                    raise HTTPException(status_code=400, detail="지원하지 않는 이미지 형식입니다.")
+
+            return output.getvalue()
+    except UnidentifiedImageError as exc:
+        raise HTTPException(status_code=400, detail="유효한 이미지 파일이 아닙니다.") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="이미지 파일을 처리할 수 없습니다.") from exc
+
+
 def _create_thumbnail_bytes(image_bytes: bytes) -> bytes:
-    """원본 이미지 바이트로부터 EXIF 회전을 보정한 JPEG 썸네일을 생성한다."""
+    """메타데이터가 제거된 원본 바이트로부터 JPEG 썸네일을 생성한다."""
     try:
         with Image.open(BytesIO(image_bytes)) as img:
             img = ImageOps.exif_transpose(img)
@@ -91,7 +157,7 @@ def _create_thumbnail_bytes(image_bytes: bytes) -> bytes:
 
 
 async def validate_and_read_upload(file: UploadFile) -> tuple[bytes, str, str, bytes]:
-    """업로드 파일을 검증하고 (원본 바이트, 확장자, content_type, 썸네일 바이트)를 반환한다."""
+    """업로드 파일을 검증하고 EXIF 등 메타데이터를 제거한 원본 및 썸네일을 반환한다."""
     filename = file.filename or "image.jpg"
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -118,8 +184,19 @@ async def validate_and_read_upload(file: UploadFile) -> tuple[bytes, str, str, b
             detail=f"파일 크기는 최대 {settings.MAX_UPLOAD_SIZE_BYTES // (1024 * 1024)}MB를 초과할 수 없습니다.",
         )
 
+    # Azure Blob에 저장되는 원본부터 EXIF/GPS 등 메타데이터를 제거한다.
+    image_bytes = _sanitize_original_image(image_bytes, ext)
     thumb_bytes = _create_thumbnail_bytes(image_bytes)
-    orig_content_type = file.content_type or "image/jpeg"
+
+    content_type_by_ext = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+    }
+    orig_content_type = content_type_by_ext.get(ext, file.content_type or "image/jpeg")
     return image_bytes, ext, orig_content_type, thumb_bytes
 
 

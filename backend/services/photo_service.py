@@ -383,7 +383,7 @@ def get_photo_detail(photo_id: int) -> PhotoDetail:
 
 
 def delete_photo(photo_id: int) -> None:
-    """사진과 연관된 엣지/키워드/전시장 연결 및 Blob 파일을 삭제한다."""
+    """사진과 임베딩, 그래프 엣지, 키워드/전시장 연결 및 Blob 파일을 삭제한다."""
     blob_path: Optional[str] = None
     thumb_path: Optional[str] = None
 
@@ -397,12 +397,23 @@ def delete_photo(photo_id: int) -> None:
             raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
         blob_path, thumb_path = row[0], row[1]
 
-        # edges 테이블은 ON DELETE NO ACTION이므로 선행 삭제 필수
+        # 사진을 참조하는 관계 데이터를 먼저 명시적으로 정리한다.
+        # edges는 FK가 NO ACTION이므로 반드시 사진보다 먼저 삭제해야 한다.
         cursor.execute(
             "DELETE FROM dbo.edges WHERE src_id = ? OR dst_id = ?",
             photo_id,
             photo_id,
         )
+        cursor.execute(
+            "DELETE FROM dbo.photo_keywords WHERE photo_id = ?",
+            photo_id,
+        )
+        cursor.execute(
+            "DELETE FROM dbo.exhibition_photos WHERE photo_id = ?",
+            photo_id,
+        )
+
+        # embedding은 photos.embedding 컬럼에 저장되므로 사진 행 삭제와 함께 제거된다.
         cursor.execute("DELETE FROM dbo.photos WHERE id = ?", photo_id)
 
     try:
