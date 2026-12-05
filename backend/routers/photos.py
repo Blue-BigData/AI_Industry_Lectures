@@ -18,7 +18,7 @@ from schemas.photo import (
     PhotoOut,
 )
 from services import photo_service
-from services.auth_service import get_optional_user
+from services.auth_service import get_current_user
 
 router = APIRouter(prefix="/api/photos", tags=["Photos"])
 
@@ -38,14 +38,15 @@ async def upload_photo(
     nickname: Optional[str] = Form(None, max_length=50, description="업로더 닉네임"),
     keywords: Optional[str] = Form(None, max_length=500, description="쉼표로 구분한 사용자 키워드"),
     auto_analyze: bool = Form(True, description="외부 AI 서비스 연동 시 자동 유해성 검사 및 분석 수행 여부"),
-    current_user: Optional[AuthUserOut] = Depends(get_optional_user),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> PhotoDetail:
-    effective_nickname = nickname or (current_user.nickname if current_user else None)
+    effective_nickname = current_user.nickname
     return await photo_service.create_photo_from_upload(
         file=file,
         nickname=effective_nickname,
         keywords=keywords,
         auto_analyze=auto_analyze,
+        user_id=current_user.id,
     )
 
 
@@ -56,8 +57,11 @@ async def upload_photo(
     summary="사진 메타데이터 직접 등록",
     description="이미 업로드된 Blob 경로 메타데이터를 직접 DB에 등록한다.",
 )
-def register_photo(body: PhotoCreate) -> PhotoOut:
-    return photo_service.register_photo_metadata(body)
+def register_photo(
+    body: PhotoCreate,
+    current_user: AuthUserOut = Depends(get_current_user),
+) -> PhotoOut:
+    return photo_service.register_photo_metadata(body, user_id=current_user.id)
 
 
 @router.get(
@@ -71,12 +75,14 @@ def list_photos(
     limit: int = Query(100, ge=1, le=200, description="조회할 최대 개수"),
     keyword: Optional[str] = Query(None, description="필터링할 한국어 키워드"),
     nickname: Optional[str] = Query(None, description="필터링할 업로더 닉네임"),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> List[PhotoDetail]:
     return photo_service.list_photos(
         skip=skip,
         limit=limit,
         keyword=keyword,
         nickname=nickname,
+        user_id=current_user.id,
     )
 
 
@@ -86,8 +92,11 @@ def list_photos(
     summary="사진 상세 조회",
     description="특정 사진의 정보 및 연결된 키워드 목록을 조회한다.",
 )
-def get_photo(photoId: int = Path(..., gt=0, description="사진 ID")) -> PhotoDetail:
-    return photo_service.get_photo_detail(photoId)
+def get_photo(
+    photoId: int = Path(..., gt=0, description="사진 ID"),
+    current_user: AuthUserOut = Depends(get_current_user),
+) -> PhotoDetail:
+    return photo_service.get_photo_detail(photoId, user_id=current_user.id)
 
 
 @router.delete(
@@ -96,8 +105,11 @@ def get_photo(photoId: int = Path(..., gt=0, description="사진 ID")) -> PhotoD
     summary="사진 삭제",
     description="사진 정보, 연결된 그래프 엣지/키워드 및 Blob Storage 파일을 삭제한다.",
 )
-def delete_photo(photoId: int = Path(..., gt=0, description="사진 ID")) -> MessageResponse:
-    photo_service.delete_photo(photoId)
+def delete_photo(
+    photoId: int = Path(..., gt=0, description="사진 ID"),
+    current_user: AuthUserOut = Depends(get_current_user),
+) -> MessageResponse:
+    photo_service.delete_photo(photoId, user_id=current_user.id)
     return MessageResponse(message="삭제 완료")
 
 
@@ -110,8 +122,9 @@ def delete_photo(photoId: int = Path(..., gt=0, description="사진 ID")) -> Mes
 def patch_photo_keywords(
     body: KeywordsPatchRequest,
     photoId: int = Path(..., gt=0, description="사진 ID"),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> KeywordsPatchResponse:
-    return photo_service.patch_photo_keywords(photoId, body)
+    return photo_service.patch_photo_keywords(photoId, body, user_id=current_user.id)
 
 
 @router.delete(
@@ -123,6 +136,7 @@ def patch_photo_keywords(
 def delete_photo_keyword(
     photoId: int = Path(..., gt=0, description="사진 ID"),
     keywordId: int = Path(..., gt=0, description="키워드 ID"),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> MessageResponse:
-    photo_service.delete_photo_keyword(photoId, keywordId)
+    photo_service.delete_photo_keyword(photoId, keywordId, user_id=current_user.id)
     return MessageResponse(message="키워드 연결 삭제 완료")

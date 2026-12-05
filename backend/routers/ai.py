@@ -6,14 +6,16 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, File, Form, Path, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Path, Query, UploadFile
+
+from schemas.auth import AuthUserOut
+from services.auth_service import get_current_user
 
 from schemas.ai import (
     AIAnalysisRequest,
     AIAnalysisResponse,
     AIEdgesBatchRequest,
     AIEdgesSyncResponse,
-    AIGraphRecomputeRequest,
     AIGraphRecomputeResponse,
     AIKeywordsApplyRequest,
     AIKeywordsApplyResponse,
@@ -70,9 +72,11 @@ async def analyze_photo_with_remote_ai(
     keywords: str = Form("", description="쉼표로 구분한 사용자 키워드"),
     recompute_edges: bool = Form(True, description="분석 후 외부 AI API로 유사도 엣지 재계산 여부"),
     file: Optional[UploadFile] = File(None, description="선택: 직접 전달할 이미지 파일 (미전달 시 Blob에서 조회)"),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> RemoteAIAnalyzeResponse:
     return await ai_service.analyze_photo_via_ai(
         photo_id=photoId,
+        user_id=current_user.id,
         keywords=keywords,
         file=file,
         recompute_edges=recompute_edges,
@@ -88,8 +92,9 @@ async def analyze_photo_with_remote_ai(
 def apply_photo_keywords_with_remote_ai(
     body: AIKeywordsApplyRequest,
     photoId: int = Path(..., gt=0, description="대상 사진 ID"),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> AIKeywordsApplyResponse:
-    return ai_service.apply_keywords_via_ai(photo_id=photoId, body=body)
+    return ai_service.apply_keywords_via_ai(photo_id=photoId, user_id=current_user.id, body=body)
 
 
 @router.post(
@@ -100,9 +105,9 @@ def apply_photo_keywords_with_remote_ai(
 )
 def sync_photo_edges_with_remote_ai(
     photoId: int = Path(..., gt=0, description="대상 사진 ID"),
-    nickname: Optional[str] = Query(None, description="비교 대상 사용자 닉네임 (미지정 시 사진 업로더 기준)"),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> AIEdgesSyncResponse:
-    return ai_service.sync_photo_edges_via_ai(photo_id=photoId, nickname=nickname)
+    return ai_service.sync_photo_edges_via_ai(photo_id=photoId, user_id=current_user.id)
 
 
 @router.post(
@@ -112,9 +117,9 @@ def sync_photo_edges_with_remote_ai(
     description="외부 AI API(/ai/graph)에 DB 사진 데이터를 전달해 전체 연결 관계를 재계산하고 저장한다.",
 )
 def recompute_graph_with_remote_ai(
-    body: AIGraphRecomputeRequest = AIGraphRecomputeRequest(),
+    current_user: AuthUserOut = Depends(get_current_user),
 ) -> AIGraphRecomputeResponse:
-    return ai_service.recompute_graph_via_ai(nickname=body.nickname)
+    return ai_service.recompute_graph_via_ai(user_id=current_user.id)
 
 
 @router.post(
@@ -123,8 +128,12 @@ def recompute_graph_with_remote_ai(
     summary="외부 AI API 기반 전시장 추천 사진 조회",
     description="외부 AI API(/ai/recommend)를 호출해 특정 키워드/주제에 맞는 추천 사진 목록을 반환한다.",
 )
-def recommend_photos_with_remote_ai(body: AIRecommendRequest) -> AIRecommendResponse:
-    return ai_service.recommend_photos_via_ai(body)
+def recommend_photos_with_remote_ai(
+    body: AIRecommendRequest,
+    current_user: AuthUserOut = Depends(get_current_user),
+) -> AIRecommendResponse:
+    # 추천 대상 사진은 토큰에서 확인한 사용자 ID로만 제한한다.
+    return ai_service.recommend_photos_via_ai(body, user_id=current_user.id)
 
 
 # ──────────────────────────────────────────────
@@ -140,8 +149,11 @@ def recommend_photos_with_remote_ai(body: AIRecommendRequest) -> AIRecommendResp
         "옵션에 따라 코사인 유사도 엣지를 갱신한다."
     ),
 )
-def receive_ai_analysis(body: AIAnalysisRequest) -> AIAnalysisResponse:
-    return ai_service.process_ai_analysis(body)
+def receive_ai_analysis(
+    body: AIAnalysisRequest,
+    current_user: AuthUserOut = Depends(get_current_user),
+) -> AIAnalysisResponse:
+    return ai_service.process_ai_analysis(body, user_id=current_user.id)
 
 
 @router.post(
@@ -150,8 +162,15 @@ def receive_ai_analysis(body: AIAnalysisRequest) -> AIAnalysisResponse:
     summary="AI 유사도 엣지 일괄 저장",
     description="외부에서 계산한 사진 간 유사도 연결 관계를 일괄 저장한다.",
 )
-def save_ai_edges(body: AIEdgesBatchRequest) -> MessageResponse:
-    count = graph_service.upsert_edges_batch(body.edges, bidirectional=body.bidirectional)
+def save_ai_edges(
+    body: AIEdgesBatchRequest,
+    current_user: AuthUserOut = Depends(get_current_user),
+) -> MessageResponse:
+    count = graph_service.upsert_edges_batch(
+        body.edges,
+        user_id=current_user.id,
+        bidirectional=body.bidirectional,
+    )
     return MessageResponse(message=f"{count}건의 AI 유사도 엣지가 저장되었습니다.")
 
 

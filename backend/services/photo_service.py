@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 import pyodbc
 from fastapi import HTTPException, UploadFile
 
-from database import ensure_user, get_db
+from database import get_db
 from schemas.photo import (
     KeywordPatch,
     KeywordScore,
@@ -134,6 +134,7 @@ def get_photo_keywords(
 
 async def create_photo_from_upload(
     file: UploadFile,
+    user_id: int,
     nickname: Optional[str] = None,
     keywords: Optional[str] = None,
     auto_analyze: bool = True,
@@ -177,7 +178,7 @@ async def create_photo_from_upload(
     photo_id: int
     try:
         with get_db(commit=True) as cursor:
-            user_id = ensure_user(cursor, clean_nick)
+            # 인증된 계정 ID를 소유자로 저장한다. 닉네임으로 계정을 추정하지 않는다.
             is_analyzed = 1 if ai_result is not None else 0
             cursor.execute(
                 "INSERT INTO dbo.photos "
@@ -233,7 +234,7 @@ async def create_photo_from_upload(
 
     if ai_result is not None and emb_bytes is not None:
         try:
-            sync_photo_edges_via_ai(photo_id=photo_id, nickname=clean_nick)
+            sync_photo_edges_via_ai(photo_id=photo_id, user_id=user_id)
         except Exception as exc:
             # 엣지 계산 실패가 사진 업로드 자체를 롤백하지 않도록 경고 로그만 기록
             print(f"업로드 후 AI 엣지 동기화 경고 (photo_id={photo_id}): {exc}")
@@ -241,11 +242,10 @@ async def create_photo_from_upload(
     return _attach_photo_sas_urls(result)
 
 
-def register_photo_metadata(body: PhotoCreate) -> PhotoOut:
+def register_photo_metadata(body: PhotoCreate, user_id: int) -> PhotoOut:
     """이미 저장된 Blob 경로 메타데이터로 사진 레코드를 등록한다."""
     clean_nick = body.nickname.strip() if body.nickname and body.nickname.strip() else None
     with get_db(commit=True) as cursor:
-        user_id = ensure_user(cursor, clean_nick)
         cursor.execute(
             "INSERT INTO dbo.photos (user_id, nickname, blob_path, thumb_path, blob_url, thumb_url) "
             "OUTPUT INSERTED.id, INSERTED.blob_path, INSERTED.thumb_path, "
@@ -275,6 +275,7 @@ def register_photo_metadata(body: PhotoCreate) -> PhotoOut:
 
 
 def list_photos(
+    user_id: int,
     skip: int = 0,
     limit: int = 100,
     keyword: Optional[str] = None,
@@ -282,8 +283,8 @@ def list_photos(
 ) -> List[PhotoDetail]:
     """사진 목록을 키워드 정보와 함께 조회한다."""
     with get_db(commit=False) as cursor:
-        conditions: List[str] = []
-        params: List[object] = []
+        conditions: List[str] = ["p.user_id = ?"]
+        params: List[object] = [user_id]
 
         joins = ""
         if keyword and keyword.strip():
@@ -354,13 +355,14 @@ def list_photos(
         return [_attach_photo_sas_urls(photo) for photo in results]
 
 
-def get_photo_detail(photo_id: int) -> PhotoDetail:
+def get_photo_detail(photo_id: int, user_id: int) -> PhotoDetail:
     """사진 상세 정보와 연결된 키워드 목록을 조회한다."""
     with get_db(commit=False) as cursor:
         cursor.execute(
             "SELECT id, blob_path, thumb_path, blob_url, thumb_url, nickname, is_analyzed, created_at "
-            "FROM dbo.photos WHERE id = ?",
+            "FROM dbo.photos WHERE id = ? AND user_id = ?",
             photo_id,
+            user_id,
         )
         row = cursor.fetchone()
         if not row:
@@ -382,15 +384,16 @@ def get_photo_detail(photo_id: int) -> PhotoDetail:
         return _attach_photo_sas_urls(result)
 
 
-def delete_photo(photo_id: int) -> None:
+def delete_photo(photo_id: int, user_id: int) -> None:
     """사진과 임베딩, 그래프 엣지, 키워드/전시장 연결 및 Blob 파일을 삭제한다."""
     blob_path: Optional[str] = None
     thumb_path: Optional[str] = None
 
     with get_db(commit=True) as cursor:
         cursor.execute(
-            "SELECT blob_path, thumb_path FROM dbo.photos WHERE id = ?",
+            "SELECT blob_path, thumb_path FROM dbo.photos WHERE id = ? AND user_id = ?",
             photo_id,
+            user_id,
         )
         row = cursor.fetchone()
         if not row:
@@ -414,7 +417,7 @@ def delete_photo(photo_id: int) -> None:
         )
 
         # embedding은 photos.embedding 컬럼에 저장되므로 사진 행 삭제와 함께 제거된다.
-        cursor.execute("DELETE FROM dbo.photos WHERE id = ?", photo_id)
+        cursor.execute("DELETE FROM dbo.photos WHERE id = ? AND user_id = ?", photo_id, user_id)
 
     try:
         delete_photo_blobs(blob_path, thumb_path)
@@ -426,10 +429,11 @@ def delete_photo(photo_id: int) -> None:
 def patch_photo_keywords(
     photo_id: int,
     body: KeywordsPatchRequest,
+    user_id: int,
 ) -> KeywordsPatchResponse:
     """사진에 연결된 키워드를 수정하거나 사용자 키워드를 추가한다."""
     with get_db(commit=True) as cursor:
-        cursor.execute("SELECT id FROM dbo.photos WHERE id = ?", photo_id)
+        cursor.execute("SELECT id FROM dbo.photos WHERE id = ? AND user_id = ?", photo_id, user_id)
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
 
@@ -494,13 +498,16 @@ def patch_photo_keywords(
         )
 
 
-def delete_photo_keyword(photo_id: int, keyword_id: int) -> None:
+def delete_photo_keyword(photo_id: int, keyword_id: int, user_id: int) -> None:
     """사진에서 특정 키워드 연결을 제거한다."""
     with get_db(commit=True) as cursor:
         cursor.execute(
-            "DELETE FROM dbo.photo_keywords WHERE photo_id = ? AND keyword_id = ?",
+            "DELETE FROM dbo.photo_keywords "
+            "WHERE photo_id = ? AND keyword_id = ? "
+            "AND EXISTS (SELECT 1 FROM dbo.photos p WHERE p.id = dbo.photo_keywords.photo_id AND p.user_id = ?)",
             photo_id,
             keyword_id,
+            user_id,
         )
         if cursor.rowcount == 0:
             raise HTTPException(

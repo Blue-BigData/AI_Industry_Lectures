@@ -139,3 +139,29 @@ def login_user(body: LoginRequest) -> LoginResponse:
         user = AuthUserOut(id=int(row[0]), email=row[1], nickname=row[3])
         token = create_access_token(user.id, user.email, user.nickname)
         return LoginResponse(token=token, user=user)
+
+
+
+def get_current_user(authorization: Optional[str] = Header(default=None)) -> AuthUserOut:
+    """유효한 Bearer 토큰을 필수로 요구하고 DB에 존재하는 사용자를 반환한다."""
+    if not authorization:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    parts = authorization.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(status_code=401, detail="인증 토큰 형식이 올바르지 않습니다.")
+
+    user = decode_access_token(parts[1].strip())
+    if user is None:
+        raise HTTPException(status_code=401, detail="인증 토큰이 유효하지 않습니다.")
+
+    # 서명된 토큰이어도 DB에서 삭제된 계정이면 접근을 차단한다.
+    with get_db(commit=False) as cursor:
+        cursor.execute(
+            "SELECT id, email, nickname FROM dbo.users WHERE id = ?",
+            user.id,
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="사용자 계정을 찾을 수 없습니다.")
+
+    return AuthUserOut(id=int(row[0]), email=row[1] or user.email, nickname=row[2])

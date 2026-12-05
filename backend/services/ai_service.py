@@ -333,28 +333,18 @@ def save_remote_keywords_to_db(
 
 def _fetch_photos_for_ai(
     cursor: pyodbc.Cursor,
-    nickname: Optional[str] = None,
-    ensure_photo_id: Optional[int] = None,
+    user_id: int,
 ) -> Tuple[List[Dict[str, Any]], Dict[int, Tuple[str, Optional[str], Optional[str], Optional[str]]]]:
     """
     DB에서 임베딩이 있는 사진들과 키워드를 조회해 AI API의 Photo 객체 리스트로 변환한다.
     반환: (ai_photos_payload, photo_meta_map)
     """
-    conditions = ["embedding IS NOT NULL"]
-    params: List[Any] = []
-    if nickname and nickname.strip():
-        if ensure_photo_id is not None:
-            conditions.append("(nickname = ? OR id = ?)")
-            params.extend([nickname.strip(), ensure_photo_id])
-        else:
-            conditions.append("nickname = ?")
-            params.append(nickname.strip())
-
-    where_sql = " AND ".join(conditions)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
     cursor.execute(
-        f"SELECT id, blob_path, thumb_path, blob_url, thumb_url, embedding "
-        f"FROM dbo.photos WHERE {where_sql} ORDER BY id ASC",
-        *params,
+        "SELECT id, blob_path, thumb_path, blob_url, thumb_url, embedding "
+        "FROM dbo.photos WHERE user_id = ? AND embedding IS NOT NULL ORDER BY id ASC",
+        user_id,
     )
     rows = cursor.fetchall()
     if not rows:
@@ -451,6 +441,7 @@ def _save_ai_edges_to_db(
 
 async def analyze_photo_via_ai(
     photo_id: int,
+    user_id: int,
     keywords: str = "",
     file: Optional[UploadFile] = None,
     recompute_edges: bool = True,
@@ -461,8 +452,9 @@ async def analyze_photo_via_ai(
     """
     with get_db(commit=False) as cursor:
         cursor.execute(
-            "SELECT id, blob_path, blob_url, nickname FROM dbo.photos WHERE id = ?",
+            "SELECT id, blob_path, blob_url, nickname FROM dbo.photos WHERE id = ? AND user_id = ?",
             photo_id,
+            user_id,
         )
         row = cursor.fetchone()
         if not row:
@@ -492,9 +484,10 @@ async def analyze_photo_via_ai(
     raw_keywords = ai_result.get("keywords", [])
     with get_db(commit=True) as cursor:
         cursor.execute(
-            "UPDATE dbo.photos SET embedding = ?, is_analyzed = 1 WHERE id = ?",
+            "UPDATE dbo.photos SET embedding = ?, is_analyzed = 1 WHERE id = ? AND user_id = ?",
             emb_bytes,
             photo_id,
+            user_id,
         )
         saved_keywords = save_remote_keywords_to_db(
             cursor=cursor,
@@ -506,7 +499,7 @@ async def analyze_photo_via_ai(
 
     edges_updated = 0
     if recompute_edges:
-        sync_res = sync_photo_edges_via_ai(photo_id=photo_id, nickname=nickname)
+        sync_res = sync_photo_edges_via_ai(photo_id=photo_id, user_id=user_id)
         edges_updated = sync_res.edges_updated
 
     safety_raw = ai_result.get("safety")
@@ -531,14 +524,13 @@ async def analyze_photo_via_ai(
     )
 
 
-def apply_keywords_via_ai(photo_id: int, body: AIKeywordsApplyRequest) -> AIKeywordsApplyResponse:
+def apply_keywords_via_ai(photo_id: int, user_id: int, body: AIKeywordsApplyRequest) -> AIKeywordsApplyResponse:
     """현재 사진의 키워드를 바탕으로 외부 AI API(/ai/keywords/apply)를 호출해 키워드를 갱신한다."""
     with get_db(commit=False) as cursor:
-        cursor.execute("SELECT id, nickname FROM dbo.photos WHERE id = ?", photo_id)
+        cursor.execute("SELECT id FROM dbo.photos WHERE id = ? AND user_id = ?", photo_id, user_id)
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
-        nickname = row[1]
 
         cursor.execute(
             "SELECT k.name_ko, k.prompts_en, pk.score, pk.source "
@@ -579,7 +571,7 @@ def apply_keywords_via_ai(photo_id: int, body: AIKeywordsApplyRequest) -> AIKeyw
 
     edges_updated = 0
     if body.recompute_edges:
-        sync_res = sync_photo_edges_via_ai(photo_id=photo_id, nickname=nickname)
+        sync_res = sync_photo_edges_via_ai(photo_id=photo_id, user_id=user_id)
         edges_updated = sync_res.edges_updated
 
     return AIKeywordsApplyResponse(
@@ -592,13 +584,14 @@ def apply_keywords_via_ai(photo_id: int, body: AIKeywordsApplyRequest) -> AIKeyw
 
 def sync_photo_edges_via_ai(
     photo_id: int,
-    nickname: Optional[str] = None,
+    user_id: int,
 ) -> AIEdgesSyncResponse:
     """DB의 분석된 사진들을 외부 AI API(/ai/edges)에 전달해 대상 사진의 연결 관계를 계산/저장한다."""
     with get_db(commit=False) as cursor:
         cursor.execute(
-            "SELECT id, embedding, nickname FROM dbo.photos WHERE id = ?",
+            "SELECT id, embedding FROM dbo.photos WHERE id = ? AND user_id = ?",
             photo_id,
+            user_id,
         )
         target_row = cursor.fetchone()
         if not target_row:
@@ -608,19 +601,17 @@ def sync_photo_edges_via_ai(
                 status_code=400,
                 detail="임베딩이 없는 사진입니다. 먼저 AI 분석을 수행하세요.",
             )
-        effective_nick = nickname if nickname is not None else target_row[2]
-        ai_photos, _ = _fetch_photos_for_ai(
-            cursor,
-            nickname=effective_nick,
-            ensure_photo_id=photo_id,
-        )
+        ai_photos, _ = _fetch_photos_for_ai(cursor, user_id=user_id)
 
     if len(ai_photos) < 2:
         with get_db(commit=True) as cursor:
             cursor.execute(
-                "DELETE FROM dbo.edges WHERE src_id = ? OR dst_id = ?",
-                photo_id,
-                photo_id,
+                "DELETE e FROM dbo.edges e "
+                "JOIN dbo.photos ps ON ps.id = e.src_id "
+                "JOIN dbo.photos pd ON pd.id = e.dst_id "
+                "WHERE (e.src_id = ? OR e.dst_id = ?) "
+                "AND ps.user_id = ? AND pd.user_id = ?",
+                photo_id, photo_id, user_id, user_id,
             )
         return AIEdgesSyncResponse(
             message="비교할 다른 분석 사진이 없어 0건으로 갱신되었습니다.",
@@ -634,9 +625,12 @@ def sync_photo_edges_via_ai(
 
     with get_db(commit=True) as cursor:
         cursor.execute(
-            "DELETE FROM dbo.edges WHERE src_id = ? OR dst_id = ?",
-            photo_id,
-            photo_id,
+            "DELETE e FROM dbo.edges e "
+            "JOIN dbo.photos ps ON ps.id = e.src_id "
+            "JOIN dbo.photos pd ON pd.id = e.dst_id "
+            "WHERE (e.src_id = ? OR e.dst_id = ?) "
+            "AND ps.user_id = ? AND pd.user_id = ?",
+            photo_id, photo_id, user_id, user_id,
         )
         edges_updated = _save_ai_edges_to_db(cursor, raw_edges, valid_photo_ids=valid_ids)
 
@@ -650,6 +644,7 @@ def sync_photo_edges_via_ai(
         )
         for e in raw_edges
         if "source" in e and "target" in e and "weight" in e
+        and int(e["source"]) in valid_ids and int(e["target"]) in valid_ids
     ]
 
     return AIEdgesSyncResponse(
@@ -660,11 +655,13 @@ def sync_photo_edges_via_ai(
     )
 
 
-def recompute_graph_via_ai(nickname: Optional[str] = None) -> AIGraphRecomputeResponse:
-    """DB의 사진 전체(또는 특정 사용자)를 외부 AI API에 전달해 그래프 연결을 재계산한다."""
+def recompute_graph_via_ai(user_id: int) -> AIGraphRecomputeResponse:
+    """로그인 사용자의 분석된 사진만 외부 AI API에 전달해 그래프 연결을 재계산한다."""
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
 
     with get_db(commit=False) as cursor:
-        ai_photos, _ = _fetch_photos_for_ai(cursor, nickname=nickname)
+        ai_photos, _ = _fetch_photos_for_ai(cursor, user_id=user_id)
 
     if len(ai_photos) < 2:
         return AIGraphRecomputeResponse(
@@ -711,8 +708,14 @@ def recompute_graph_via_ai(nickname: Optional[str] = None) -> AIGraphRecomputeRe
         placeholders = ",".join("?" for _ in valid_ids)
 
         cursor.execute(
-            f"DELETE FROM dbo.edges WHERE src_id IN ({placeholders}) AND dst_id IN ({placeholders})",
+            f"DELETE e FROM dbo.edges e "
+            f"JOIN dbo.photos ps ON ps.id = e.src_id "
+            f"JOIN dbo.photos pd ON pd.id = e.dst_id "
+            f"WHERE e.src_id IN ({placeholders}) AND e.dst_id IN ({placeholders}) "
+            "AND ps.user_id = ? AND pd.user_id = ?",
             *(valid_ids + valid_ids),
+            user_id,
+            user_id,
         )
 
         edges_updated = _save_ai_edges_to_db(
@@ -732,10 +735,10 @@ def recompute_graph_via_ai(nickname: Optional[str] = None) -> AIGraphRecomputeRe
     )
 
 
-def recommend_photos_via_ai(body: AIRecommendRequest) -> AIRecommendResponse:
+def recommend_photos_via_ai(body: AIRecommendRequest, user_id: int) -> AIRecommendResponse:
     """외부 AI API(/ai/recommend)를 호출해 전시장용 추천 사진을 조회한다."""
     with get_db(commit=False) as cursor:
-        ai_photos, meta_map = _fetch_photos_for_ai(cursor, nickname=body.nickname)
+        ai_photos, meta_map = _fetch_photos_for_ai(cursor, user_id=user_id)
 
         # 사용자가 한국어 키워드를 넘긴 경우 DB keywords.prompts_en(영문 label)으로 보정 시도
         target_label = body.label.strip()
@@ -784,7 +787,7 @@ def recommend_photos_via_ai(body: AIRecommendRequest) -> AIRecommendResponse:
 # 기존 수동 AI 분석 결과 수신 및 키워드 조회 (역할 유지)
 # ──────────────────────────────────────────────
 
-def process_ai_analysis(body: AIAnalysisRequest) -> AIAnalysisResponse:
+def process_ai_analysis(body: AIAnalysisRequest, user_id: int) -> AIAnalysisResponse:
     """AI 모델이 전달한 이미지 임베딩 및 추출 키워드를 저장하고 유사도 엣지를 갱신한다."""
     embedding_saved = False
     has_embedding_in_db = False
@@ -798,8 +801,9 @@ def process_ai_analysis(body: AIAnalysisRequest) -> AIAnalysisResponse:
 
     with get_db(commit=True) as cursor:
         cursor.execute(
-            "SELECT id, embedding FROM dbo.photos WHERE id = ?",
+            "SELECT id, embedding FROM dbo.photos WHERE id = ? AND user_id = ?",
             body.photo_id,
+            user_id,
         )
         photo_row = cursor.fetchone()
         if not photo_row:
@@ -812,16 +816,18 @@ def process_ai_analysis(body: AIAnalysisRequest) -> AIAnalysisResponse:
                 raise HTTPException(status_code=400, detail="임베딩 벡터가 비어 있습니다.")
             emb_bytes = pack_vector(body.embedding)
             cursor.execute(
-                "UPDATE dbo.photos SET embedding = ?, is_analyzed = 1 WHERE id = ?",
+                "UPDATE dbo.photos SET embedding = ?, is_analyzed = 1 WHERE id = ? AND user_id = ?",
                 emb_bytes,
                 body.photo_id,
+                user_id,
             )
             embedding_saved = True
             has_embedding_in_db = True
         else:
             cursor.execute(
-                "UPDATE dbo.photos SET is_analyzed = 1 WHERE id = ?",
+                "UPDATE dbo.photos SET is_analyzed = 1 WHERE id = ? AND user_id = ?",
                 body.photo_id,
+                user_id,
             )
 
         if body.replace_ai_keywords:
@@ -861,6 +867,7 @@ def process_ai_analysis(body: AIAnalysisRequest) -> AIAnalysisResponse:
             photo_id=body.photo_id,
             similarity_threshold=body.similarity_threshold,
             top_k=body.top_k,
+            user_id=user_id,
         )
 
     return AIAnalysisResponse(

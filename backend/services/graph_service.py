@@ -69,12 +69,20 @@ def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
 
 def recompute_photo_edges(
     photo_id: int,
+    user_id: int,
     similarity_threshold: float = 0.5,
     top_k: int = 10,
 ) -> int:
-    """대상 사진의 임베딩과 다른 사진 임베딩 간 코사인 유사도를 계산해 edges를 갱신한다."""
+    """로그인 사용자가 소유한 사진끼리만 코사인 유사도 엣지를 갱신한다."""
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+
     with get_db(commit=True) as cursor:
-        cursor.execute("SELECT embedding FROM dbo.photos WHERE id = ?", photo_id)
+        cursor.execute(
+            "SELECT embedding FROM dbo.photos WHERE id = ? AND user_id = ?",
+            photo_id,
+            user_id,
+        )
         target_row = cursor.fetchone()
         if not target_row or not target_row[0]:
             return 0
@@ -84,8 +92,10 @@ def recompute_photo_edges(
             return 0
 
         cursor.execute(
-            "SELECT id, embedding FROM dbo.photos WHERE id <> ? AND embedding IS NOT NULL",
+            "SELECT id, embedding FROM dbo.photos "
+            "WHERE id <> ? AND user_id = ? AND embedding IS NOT NULL",
             photo_id,
+            user_id,
         )
         candidates = cursor.fetchall()
 
@@ -103,9 +113,15 @@ def recompute_photo_edges(
 
         # 기존 해당 사진과 연결된 엣지 초기화 후 재삽입
         cursor.execute(
-            "DELETE FROM dbo.edges WHERE src_id = ? OR dst_id = ?",
+            "DELETE e FROM dbo.edges e "
+            "JOIN dbo.photos ps ON ps.id = e.src_id "
+            "JOIN dbo.photos pd ON pd.id = e.dst_id "
+            "WHERE (e.src_id = ? OR e.dst_id = ?) "
+            "AND ps.user_id = ? AND pd.user_id = ?",
             photo_id,
             photo_id,
+            user_id,
+            user_id,
         )
 
         updated = 0
@@ -127,7 +143,7 @@ def recompute_photo_edges(
         return updated
 
 
-def upsert_edges_batch(edges: List[EdgeInput], bidirectional: bool = True) -> int:
+def upsert_edges_batch(edges: List[EdgeInput], user_id: int, bidirectional: bool = True) -> int:
     """전달받은 사진 간 유사도 엣지 목록을 edges 테이블에 저장/갱신한다."""
     for edge in edges:
         if edge.src_id == edge.dst_id:
@@ -140,8 +156,9 @@ def upsert_edges_batch(edges: List[EdgeInput], bidirectional: bool = True) -> in
     with get_db(commit=True) as cursor:
         placeholders = ",".join("?" for _ in photo_ids)
         cursor.execute(
-            f"SELECT id FROM dbo.photos WHERE id IN ({placeholders})",
+            f"SELECT id FROM dbo.photos WHERE id IN ({placeholders}) AND user_id = ?",
             *photo_ids,
+            user_id,
         )
         existing = {int(r[0]) for r in cursor.fetchall()}
         missing = [pid for pid in photo_ids if pid not in existing]
@@ -175,6 +192,7 @@ def upsert_edges_batch(edges: List[EdgeInput], bidirectional: bool = True) -> in
 
 
 def get_full_graph(
+    user_id: int,
     keyword: Optional[str] = None,
     min_weight: float = 0.0,
     include_keywords: bool = True,
@@ -188,14 +206,16 @@ def get_full_graph(
                 "FROM dbo.photos p "
                 "JOIN dbo.photo_keywords pk ON pk.photo_id = p.id "
                 "JOIN dbo.keywords k ON k.id = pk.keyword_id "
-                "WHERE k.name_ko = ? "
+                "WHERE k.name_ko = ? AND p.user_id = ? "
                 "ORDER BY p.created_at DESC",
                 clean_kw,
+                user_id,
             )
         else:
             cursor.execute(
                 "SELECT id, blob_path, thumb_path, blob_url, thumb_url, nickname, created_at "
-                "FROM dbo.photos ORDER BY created_at DESC"
+                "FROM dbo.photos WHERE user_id = ? ORDER BY created_at DESC",
+                user_id,
             )
         photo_rows = cursor.fetchall()
 
@@ -265,8 +285,14 @@ def get_full_graph(
 
         # 사진 간 엣지 조회
         cursor.execute(
-            "SELECT src_id, dst_id, weight FROM dbo.edges WHERE weight >= ? ORDER BY weight DESC",
+            "SELECT e.src_id, e.dst_id, e.weight FROM dbo.edges e "
+            "JOIN dbo.photos ps ON ps.id = e.src_id "
+            "JOIN dbo.photos pd ON pd.id = e.dst_id "
+            "WHERE e.weight >= ? AND ps.user_id = ? AND pd.user_id = ? "
+            "ORDER BY e.weight DESC",
             min_weight,
+            user_id,
+            user_id,
         )
         edges = [
             GraphEdge(src_id=int(r[0]), dst_id=int(r[1]), weight=float(r[2]))
@@ -285,9 +311,11 @@ def get_full_graph(
                 cursor.execute(
                     "SELECT k.id, k.name_ko, k.category, COUNT(pk.photo_id) AS photo_count "
                     "FROM dbo.keywords k "
-                    "LEFT JOIN dbo.photo_keywords pk ON pk.keyword_id = k.id "
+                    "JOIN dbo.photo_keywords pk ON pk.keyword_id = k.id "
+                    "JOIN dbo.photos p ON p.id = pk.photo_id AND p.user_id = ? "
                     "GROUP BY k.id, k.name_ko, k.category "
-                    "ORDER BY photo_count DESC, k.id ASC"
+                    "ORDER BY photo_count DESC, k.id ASC",
+                    user_id,
                 )
                 keyword_nodes = [
                     KeywordNode(
@@ -307,10 +335,10 @@ def get_full_graph(
         )
 
 
-def get_related_photos(photo_id: int, limit: int = 10) -> List[RelatedPhoto]:
+def get_related_photos(photo_id: int, user_id: int, limit: int = 10) -> List[RelatedPhoto]:
     """특정 사진과 유사도 엣지로 연결된 사진 목록을 가중치 내림차순으로 조회한다."""
     with get_db(commit=False) as cursor:
-        cursor.execute("SELECT id FROM dbo.photos WHERE id = ?", photo_id)
+        cursor.execute("SELECT id FROM dbo.photos WHERE id = ? AND user_id = ?", photo_id, user_id)
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
 
@@ -321,12 +349,13 @@ def get_related_photos(photo_id: int, limit: int = 10) -> List[RelatedPhoto]:
             "    UNION ALL "
             "    SELECT src_id AS related_id, weight FROM dbo.edges WHERE dst_id = ? "
             ") e "
-            "JOIN dbo.photos p ON p.id = e.related_id "
+            "JOIN dbo.photos p ON p.id = e.related_id AND p.user_id = ? "
             "GROUP BY p.id, p.blob_path, p.thumb_path, p.blob_url, p.thumb_url "
             "ORDER BY max_weight DESC "
             "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY",
             photo_id,
             photo_id,
+            user_id,
             limit,
         )
         rows = cursor.fetchall()
@@ -345,7 +374,7 @@ def get_related_photos(photo_id: int, limit: int = 10) -> List[RelatedPhoto]:
         return [_attach_graph_sas_urls(photo) for photo in results]
 
 
-def get_keyword_subgraph(keyword_id: int) -> KeywordGraphOut:
+def get_keyword_subgraph(keyword_id: int, user_id: int) -> KeywordGraphOut:
     """특정 키워드 ID와 연관된 사진 및 서브그래프를 조회한다."""
     with get_db(commit=False) as cursor:
         cursor.execute(
@@ -360,9 +389,10 @@ def get_keyword_subgraph(keyword_id: int) -> KeywordGraphOut:
             "SELECT p.id, p.blob_path, p.thumb_path, p.blob_url, p.thumb_url, p.nickname, p.created_at "
             "FROM dbo.photo_keywords pk "
             "JOIN dbo.photos p ON p.id = pk.photo_id "
-            "WHERE pk.keyword_id = ? "
+            "WHERE pk.keyword_id = ? AND p.user_id = ? "
             "ORDER BY pk.score DESC, p.created_at DESC",
             keyword_id,
+            user_id,
         )
         photo_rows = cursor.fetchall()
         photo_ids = [int(r[0]) for r in photo_rows]
