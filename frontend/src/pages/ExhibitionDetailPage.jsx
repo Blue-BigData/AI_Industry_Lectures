@@ -16,6 +16,7 @@ export default function ExhibitionDetailPage() {
   const { data: photoResponse } = usePhotos()
 
   const [open, setOpen] = useState(null)
+  const [copied, setCopied] = useState(false)
 
   // 사진 데이터가 배열인지 확인
   const photos = Array.isArray(photoResponse)
@@ -48,6 +49,22 @@ export default function ExhibitionDetailPage() {
       markVisited(id)
     }
   }, [id, ex])
+
+  // 전시장 주소 복사
+  const handleShare = async () => {
+    const shareUrl = `${window.location.origin}/exhibitions/${id}`
+
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setCopied(true)
+
+      setTimeout(() => {
+        setCopied(false)
+      }, 2000)
+    } catch (error) {
+      window.prompt('아래 주소를 복사해 주세요.', shareUrl)
+    }
+  }
 
   // 확대 보기: 키보드 조작
   useEffect(() => {
@@ -121,8 +138,18 @@ export default function ExhibitionDetailPage() {
             </div>
 
             <p className="font-display text-base italic text-stone-400">
-              curated by {ex.nickname} · {items.length} works
+              curated by {ex.nickname || ex.owner} · {items.length} works
             </p>
+
+            {/* 전시장 공유하기 */}
+            <button
+              type="button"
+              onClick={handleShare}
+              className="mt-5 inline-flex items-center gap-2 rounded-lg border border-[#c9ad73]/60 px-5 py-2.5 text-sm text-[#d9c9a3] transition hover:bg-[#c9ad73] hover:text-stone-950"
+            >
+              <span>↗</span>
+              {copied ? '주소가 복사되었어요!' : '전시장 공유하기'}
+            </button>
           </header>
 
           {/* 액자 사진 */}

@@ -12,9 +12,12 @@ export default function ExhibitionBuilderPage() {
   const { data: photoResponse = [] } = usePhotos()
   const create = useCreateExhibition()
 
-  const photos = Array.isArray(photoResponse)
-    ? photoResponse
-    : photoResponse?.photos ?? []
+  // 사진 데이터를 배열로 변환하고 불필요한 재생성 방지
+  const photos = useMemo(() => {
+    return Array.isArray(photoResponse)
+      ? photoResponse
+      : photoResponse?.photos ?? []
+  }, [photoResponse])
 
   const keywords = state?.keywords
   const [items, setItems] = useState([])
