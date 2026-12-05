@@ -23,6 +23,21 @@ from schemas.graph import (
 )
 from schemas.photo import KeywordScore
 
+from services.storage_service import get_photo_sas_urls
+
+def _attach_graph_sas_urls(photo):
+    """그래프 사진 노드에 SAS URL을 적용한다."""
+    blob_url, thumb_url = get_photo_sas_urls(
+        photo.blob_path,
+        photo.thumb_path,
+    )
+
+    return photo.model_copy(
+        update={
+            "blob_url": blob_url,
+            "thumb_url": thumb_url,
+        }
+    )
 
 def pack_vector(vector: Sequence[float]) -> bytes:
     """float 리스트를 little-endian float32 바이너리로 직렬화한다."""
@@ -233,15 +248,17 @@ def get_full_graph(
                 keyword_counts[kid_int] = (name_ko, category, 1)
 
         nodes = [
-            GraphNode(
-                id=int(r[0]),
-                blob_path=r[1],
-                thumb_path=r[2],
-                blob_url=r[3],
-                thumb_url=r[4],
-                nickname=r[5],
-                created_at=r[6],
-                keywords=keywords_by_photo.get(int(r[0]), []),
+            _attach_graph_sas_urls(
+                GraphNode(
+                    id=int(r[0]),
+                    blob_path=r[1],
+                    thumb_path=r[2],
+                    blob_url=r[3],
+                    thumb_url=r[4],
+                    nickname=r[5],
+                    created_at=r[6],
+                    keywords=keywords_by_photo.get(int(r[0]), []),
+                )
             )
             for r in photo_rows
         ]
@@ -313,7 +330,7 @@ def get_related_photos(photo_id: int, limit: int = 10) -> List[RelatedPhoto]:
             limit,
         )
         rows = cursor.fetchall()
-        return [
+        results = [
             RelatedPhoto(
                 id=int(r[0]),
                 blob_path=r[1],
@@ -324,6 +341,8 @@ def get_related_photos(photo_id: int, limit: int = 10) -> List[RelatedPhoto]:
             )
             for r in rows
         ]
+
+        return [_attach_graph_sas_urls(photo) for photo in results]
 
 
 def get_keyword_subgraph(keyword_id: int) -> KeywordGraphOut:
@@ -374,15 +393,17 @@ def get_keyword_subgraph(keyword_id: int) -> KeywordGraphOut:
                 )
 
             nodes = [
-                GraphNode(
-                    id=int(r[0]),
-                    blob_path=r[1],
-                    thumb_path=r[2],
-                    blob_url=r[3],
-                    thumb_url=r[4],
-                    nickname=r[5],
-                    created_at=r[6],
-                    keywords=kw_map.get(int(r[0]), []),
+                _attach_graph_sas_urls(
+                    GraphNode(
+                        id=int(r[0]),
+                        blob_path=r[1],
+                        thumb_path=r[2],
+                        blob_url=r[3],
+                        thumb_url=r[4],
+                        nickname=r[5],
+                        created_at=r[6],
+                        keywords=kw_map.get(int(r[0]), []),
+                    )
                 )
                 for r in photo_rows
             ]

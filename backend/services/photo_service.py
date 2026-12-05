@@ -24,8 +24,23 @@ from services.storage_service import (
     delete_photo_blobs,
     upload_photo_bytes_and_thumbnail,
     validate_and_read_upload,
+    get_photo_sas_urls,
 )
 
+def _attach_photo_sas_urls(photo: PhotoOut) -> PhotoOut:
+    """사진 응답에 브라우저에서 접근 가능한 SAS URL을 적용한다."""
+    blob_url, thumb_url = get_photo_sas_urls(
+        photo.blob_path,
+        photo.thumb_path,
+    )
+
+    return photo.model_copy(
+        update={
+            "blob_url": blob_url,
+            "thumb_url": thumb_url,
+            "url": blob_url or thumb_url,
+        }
+    )
 
 def upsert_keyword(
     cursor: pyodbc.Cursor,
@@ -223,7 +238,7 @@ async def create_photo_from_upload(
             # 엣지 계산 실패가 사진 업로드 자체를 롤백하지 않도록 경고 로그만 기록
             print(f"업로드 후 AI 엣지 동기화 경고 (photo_id={photo_id}): {exc}")
 
-    return result
+    return _attach_photo_sas_urls(result)
 
 
 def register_photo_metadata(body: PhotoCreate) -> PhotoOut:
@@ -245,16 +260,18 @@ def register_photo_metadata(body: PhotoCreate) -> PhotoOut:
             body.thumb_url,
         )
         row = cursor.fetchone()
-        return PhotoOut(
-            id=int(row[0]),
-            blob_path=row[1],
-            thumb_path=row[2],
-            blob_url=row[3],
-            thumb_url=row[4],
-            nickname=row[5],
-            is_analyzed=bool(row[6]),
-            created_at=row[7],
-        )
+        result = PhotoOut(
+        id=int(row[0]),
+        blob_path=row[1],
+        thumb_path=row[2],
+        blob_url=row[3],
+        thumb_url=row[4],
+        nickname=row[5],
+        is_analyzed=bool(row[6]),
+        created_at=row[7],
+    )
+
+    return _attach_photo_sas_urls(result)
 
 
 def list_photos(
@@ -319,7 +336,7 @@ def list_photos(
                 )
             )
 
-        return [
+        results = [
             PhotoDetail(
                 id=int(r[0]),
                 blob_path=r[1],
@@ -333,6 +350,8 @@ def list_photos(
             )
             for r in rows
         ]
+
+        return [_attach_photo_sas_urls(photo) for photo in results]
 
 
 def get_photo_detail(photo_id: int) -> PhotoDetail:
@@ -348,7 +367,7 @@ def get_photo_detail(photo_id: int) -> PhotoDetail:
             raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
 
         keywords = get_photo_keywords(cursor, photo_id, as_percent=True)
-        return PhotoDetail(
+        result = PhotoDetail(
             id=int(row[0]),
             blob_path=row[1],
             thumb_path=row[2],
@@ -359,6 +378,8 @@ def get_photo_detail(photo_id: int) -> PhotoDetail:
             created_at=row[7],
             keywords=keywords,
         )
+
+        return _attach_photo_sas_urls(result)
 
 
 def delete_photo(photo_id: int) -> None:

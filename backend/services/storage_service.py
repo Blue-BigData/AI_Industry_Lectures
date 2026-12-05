@@ -11,12 +11,21 @@ from typing import Optional
 import uuid
 
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
-from azure.storage.blob import BlobServiceClient, ContentSettings
 from fastapi import HTTPException, UploadFile
 import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from config import settings
+
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+
+from azure.storage.blob import (
+    BlobServiceClient,
+    ContentSettings,
+    BlobSasPermissions,
+    generate_blob_sas,
+)
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 ALLOWED_CONTENT_TYPES = {
@@ -225,3 +234,54 @@ def delete_photo_blobs(blob_path: Optional[str], thumb_path: Optional[str]) -> N
             container_client.get_blob_client(path).delete_blob()
         except ResourceNotFoundError:
             pass
+
+def generate_photo_sas_url(blob_path: Optional[str]) -> Optional[str]:
+    """비공개 Blob에 대한 읽기 전용 SAS URL을 생성한다."""
+    if not blob_path:
+        return None
+
+    conn_str = settings.azure_storage_connection_string
+    if not conn_str:
+        return None
+
+    # Azure Storage 연결 문자열에서 계정 정보 추출
+    connection_values = {}
+    for item in conn_str.split(";"):
+        if "=" in item:
+            key, value = item.split("=", 1)
+            connection_values[key.strip().lower()] = value.strip()
+
+    account_name = connection_values.get("accountname")
+    account_key = connection_values.get("accountkey")
+
+    if not account_name or not account_key:
+        raise RuntimeError("Azure Storage 연결 문자열에 계정 정보가 없습니다.")
+
+    container_name = settings.azure_storage_container_name
+
+    blob_client = _get_blob_service_client().get_blob_client(
+        container=container_name,
+        blob=blob_path,
+    )
+
+    sas_token = generate_blob_sas(
+        account_name=account_name,
+        container_name=container_name,
+        blob_name=blob_path,
+        account_key=account_key,
+        permission=BlobSasPermissions(read=True),
+        expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    return f"{blob_client.url}?{sas_token}"
+
+
+def get_photo_sas_urls(
+    blob_path: Optional[str],
+    thumb_path: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """원본과 썸네일의 읽기 전용 SAS URL을 반환한다."""
+    return (
+        generate_photo_sas_url(blob_path),
+        generate_photo_sas_url(thumb_path),
+    )
