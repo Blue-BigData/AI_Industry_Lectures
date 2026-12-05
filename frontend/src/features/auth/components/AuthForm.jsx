@@ -40,7 +40,7 @@ export default function AuthForm({ mode }) {
     <div className="flex min-h-screen items-center justify-center bg-neutral-900 p-4 text-white">
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl bg-neutral-800/60 p-8">
         <h1 className="text-2xl font-bold">
-          <span className="text-amber-300">Photo Graph</span>
+          <span className="text-amber-300">Memorium</span>
         </h1>
         <p className="text-sm text-neutral-400">
           {isSignup ? '계정을 만들고 내 사진 그래프를 시작해요' : '로그인하고 내 사진 그래프를 이어가요'}

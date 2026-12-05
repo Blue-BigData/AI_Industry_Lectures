@@ -1,6 +1,8 @@
+
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useExhibition } from '@/features/exhibitions/hooks'
+import { usePhotos } from '@/features/photos/hooks'
 import GuestbookBoard from '@/features/exhibitions/components/GuestbookBoard'
 import { markVisited } from '@/lib/visited'
 
@@ -9,30 +11,72 @@ const SIZES = ['h-56 w-44', 'h-44 w-60', 'h-52 w-52']
 
 export default function ExhibitionDetailPage() {
   const { id } = useParams()
+
   const { data: ex, isLoading, isError } = useExhibition(id)
-  const [open, setOpen] = useState(null) // 확대해서 보는 사진 번호
+  const { data: photoResponse } = usePhotos()
 
-  const items = ex ? ex.rooms.flatMap((r) => r.items) : []
+  const [open, setOpen] = useState(null)
 
-  // 방문하면 깃발 표시 (조기 return보다 위에 있어야 해요)
+  // 사진 데이터가 배열인지 확인
+  const photos = Array.isArray(photoResponse)
+    ? photoResponse
+    : photoResponse?.photos || []
+
+  // 전시장에 등록된 사진 ID와 실제 사진 데이터를 연결
+  const items = ex
+    ? (ex.rooms || []).flatMap((room) =>
+        (room.items || []).map((item) => {
+          const photo = photos.find(
+            (p) => String(p.id) === String(item.photoId)
+          )
+
+          return {
+            ...item,
+            url:
+              photo?.thumb_url ||
+              photo?.blob_url ||
+              item.url ||
+              '',
+          }
+        })
+      )
+    : []
+
+  // 방문하면 깃발 표시
   useEffect(() => {
-    markVisited(id)
-  }, [id])
+    if (ex) {
+      markVisited(id)
+    }
+  }, [id, ex])
 
   // 확대 보기: 키보드 조작
   useEffect(() => {
     if (open === null) return
+
     const onKey = (e) => {
       if (e.key === 'Escape') setOpen(null)
-      if (e.key === 'ArrowRight') setOpen((i) => (i + 1) % items.length)
-      if (e.key === 'ArrowLeft') setOpen((i) => (i - 1 + items.length) % items.length)
+
+      if (e.key === 'ArrowRight') {
+        setOpen((i) => (i + 1) % items.length)
+      }
+
+      if (e.key === 'ArrowLeft') {
+        setOpen((i) => (i - 1 + items.length) % items.length)
+      }
     }
+
     window.addEventListener('keydown', onKey)
+
     return () => window.removeEventListener('keydown', onKey)
   }, [open, items.length])
 
-  if (isLoading) return <p className="p-6 text-white">불러오는 중...</p>
-  if (isError || !ex) return <p className="p-6 text-red-400">전시장을 찾을 수 없어요.</p>
+  if (isLoading) {
+    return <p className="p-6 text-white">불러오는 중...</p>
+  }
+
+  if (isError || !ex) {
+    return <p className="p-6 text-red-400">전시장을 찾을 수 없어요.</p>
+  }
 
   const keywords = ex.keywords ?? [ex.centerKeyword]
   const current = open !== null ? items[open] : null
@@ -41,11 +85,16 @@ export default function ExhibitionDetailPage() {
     <div className="bg-stone-950">
       {/* 갤러리 벽 */}
       <section className="relative overflow-hidden bg-gradient-to-b from-[#2b2724] via-[#3a3531] to-[#2b2724]">
+
         {/* 천장 조명 번짐 */}
         <div className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-[radial-gradient(ellipse_at_top,rgba(253,230,138,0.18),transparent_70%)]" />
 
         <div className="relative mx-auto max-w-5xl px-6 pb-20 pt-8">
-          <Link to="/exhibitions" className="text-[11px] text-stone-400 hover:text-[#c9ad73]">
+
+          <Link
+            to="/exhibitions"
+            className="text-[11px] text-stone-400 hover:text-[#c9ad73]"
+          >
             ← 전시장 모아보기
           </Link>
 
@@ -53,8 +102,13 @@ export default function ExhibitionDetailPage() {
             <p className="mb-4 font-display text-sm uppercase tracking-[0.45em] text-[#c9ad73]">
               Now Exhibiting
             </p>
-            <h1 className="font-ko text-5xl font-semibold tracking-wide text-[#f4efe6]">{ex.title}</h1>
+
+            <h1 className="font-ko text-5xl font-semibold tracking-wide text-[#f4efe6]">
+              {ex.title}
+            </h1>
+
             <div className="mx-auto my-6 h-px w-24 bg-[#c9ad73]/50" />
+
             <div className="mb-3 flex flex-wrap justify-center gap-2">
               {keywords.map((k) => (
                 <span
@@ -65,19 +119,25 @@ export default function ExhibitionDetailPage() {
                 </span>
               ))}
             </div>
+
             <p className="font-display text-base italic text-stone-400">
               curated by {ex.owner} · {items.length} works
             </p>
           </header>
 
+          {/* 액자 사진 */}
           <div className="grid grid-cols-1 items-end gap-x-12 gap-y-20 sm:grid-cols-2 lg:grid-cols-3">
             {items.map((it, i) => (
-              <figure key={it.photoId} className="relative flex flex-col items-center">
+              <figure
+                key={it.photoId}
+                className="relative flex flex-col items-center"
+              >
                 {/* 액자 조명 */}
                 <div className="h-1.5 w-20 rounded-full bg-stone-300 shadow" />
+
                 <div className="pointer-events-none h-10 w-40 [clip-path:polygon(40%_0,60%_0,100%_100%,0_100%)] bg-gradient-to-b from-amber-200/40 to-transparent" />
 
-                {/* 액자: 월넛 프레임 + 가는 금색 선 + 크림색 매트 */}
+                {/* 액자 */}
                 <button
                   onClick={() => setOpen(i)}
                   aria-label={`${i + 1}번 작품 크게 보기`}
@@ -85,11 +145,13 @@ export default function ExhibitionDetailPage() {
                 >
                   <div className="p-[3px] ring-1 ring-[#c9ad73]/70">
                     <div className="bg-[#f4efe6] p-4 shadow-[inset_0_2px_6px_rgba(0,0,0,0.25)]">
-                      <img
-                        src={it.url}
-                        alt={it.description || `작품 ${i + 1}`}
-                        className={`${SIZES[i % 3]} object-cover`}
-                      />
+                      {it.url && (
+                        <img
+                          src={it.url}
+                          alt={it.description || `작품 ${i + 1}`}
+                          className={`${SIZES[i % 3]} object-cover`}
+                        />
+                      )}
                     </div>
                   </div>
                 </button>
@@ -99,8 +161,11 @@ export default function ExhibitionDetailPage() {
                   <p className="font-display text-xs uppercase tracking-[0.3em] text-[#c9ad73]">
                     No. {i + 1}
                   </p>
+
                   {it.description && (
-                    <p className="mt-1 font-ko text-xs text-stone-300">{it.description}</p>
+                    <p className="mt-1 font-ko text-xs text-stone-300">
+                      {it.description}
+                    </p>
                   )}
                 </figcaption>
               </figure>
@@ -110,9 +175,11 @@ export default function ExhibitionDetailPage() {
 
         {/* 걸레받이와 바닥 */}
         <div className="h-3 bg-stone-900/70" />
+
         <div className="h-14 bg-[repeating-linear-gradient(90deg,#451a03_0,#451a03_72px,#341301_72px,#341301_74px)] shadow-[inset_0_14px_20px_-8px_rgba(0,0,0,0.85)]" />
       </section>
 
+      {/* 방명록 */}
       <div className="mx-auto max-w-4xl p-6 text-white">
         <GuestbookBoard exhibitionId={id} />
       </div>
@@ -136,14 +203,27 @@ export default function ExhibitionDetailPage() {
             ‹
           </button>
 
-          <figure className="max-w-3xl" onClick={(e) => e.stopPropagation()}>
-            <img src={current.url} alt="" className="max-h-[75vh] rounded object-contain" />
+          <figure
+            className="max-w-3xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {current.url && (
+              <img
+                src={current.url}
+                alt=""
+                className="max-h-[75vh] rounded object-contain"
+              />
+            )}
+
             <figcaption className="mt-3 text-center text-sm text-stone-200">
               <span className="font-display tracking-widest text-[#c9ad73]">
                 No. {open + 1} / {items.length}
               </span>
+
               {current.description && (
-                <span className="ml-3 font-ko text-stone-400">{current.description}</span>
+                <span className="ml-3 font-ko text-stone-400">
+                  {current.description}
+                </span>
               )}
             </figcaption>
           </figure>
@@ -158,6 +238,7 @@ export default function ExhibitionDetailPage() {
           >
             ›
           </button>
+
           <button
             onClick={() => setOpen(null)}
             aria-label="닫기"

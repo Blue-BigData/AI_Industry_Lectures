@@ -61,8 +61,12 @@ export default function UploadPage() {
 
       <div className="grid gap-6 md:grid-cols-2">
         <label className="flex min-h-80 cursor-pointer items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-neutral-600 hover:bg-neutral-800/50">
-          {photo?.url ? (
-            <img src={photo.url} alt="" className="h-full max-h-96 w-full object-cover" />
+          {photo?.url || photo?.blob_url || photo?.thumb_url ? (
+            <img
+              src={photo.url || photo.blob_url || photo.thumb_url}
+              alt="업로드한 사진"
+              className="h-full max-h-96 w-full object-cover"
+            />
           ) : (
             <span className="text-sm text-neutral-400">
               {upload.isPending ? 'AI가 분석하고 유해성을 검사하는 중...' : '공유하고 싶은 사진 1장 선택'}

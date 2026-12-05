@@ -1,11 +1,10 @@
-
 import { useQuery } from '@tanstack/react-query'
-import { mockGraph } from './mockGraph'
+import { getGraph } from './api'
 
 export function useGraph() {
   return useQuery({
     queryKey: ['graph'],
-    queryFn: async () => mockGraph,
-    initialData: mockGraph,
+    queryFn: getGraph,
+    refetchOnMount: 'always',
   })
 }
