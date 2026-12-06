@@ -143,7 +143,7 @@ export default function UploadPage() {
                 disabled={photo.moderation === 'rejected' || update.isPending}
                 className="w-full rounded-lg bg-amber-300 py-3 font-semibold text-neutral-900 disabled:opacity-30"
               >
-                업로드 완료
+                업로드
               </button>
             </>
           )}
