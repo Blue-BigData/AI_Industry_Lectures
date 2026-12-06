@@ -10,6 +10,18 @@ import { useGraph } from '@/features/graph/hooks'
 import { usePhotos } from '@/features/photos/hooks'
 import { deletePhoto } from '@/features/photos/api'
 
+const HIDDEN_PHOTOS_KEY = 'memoryGraphHiddenPhotos'
+
+function getHiddenPhotoIds() {
+  try {
+    return JSON.parse(
+      localStorage.getItem(HIDDEN_PHOTOS_KEY) || '[]',
+    ).map((id) => String(id))
+  } catch {
+    return []
+  }
+}
+
 export default function MainPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -31,20 +43,35 @@ export default function MainPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
 
+  // 숨김 사진 ID
+  const hiddenPhotoIds = useMemo(
+    () => new Set(getHiddenPhotoIds()),
+    [],
+  )
+
   // 사진 API 응답을 배열로 정리
   const photos = useMemo(() => {
+    let result = []
+
     if (Array.isArray(photoResponse)) {
-      return photoResponse
+      result = photoResponse
+    } else if (Array.isArray(photoResponse?.photos)) {
+      result = photoResponse.photos
     }
 
-    if (Array.isArray(photoResponse?.photos)) {
-      return photoResponse.photos
-    }
+    // 업로드 버튼을 누르지 않은 사진 제외
+    return result.filter(
+      (photo) => !hiddenPhotoIds.has(String(photo.id)),
+    )
+  }, [photoResponse, hiddenPhotoIds])
 
-    return []
-  }, [photoResponse])
+  // 홈에 표시할 사진 ID
+  const visiblePhotoIds = useMemo(
+    () => new Set(photos.map((photo) => String(photo.id))),
+    [photos],
+  )
 
-  // 그래프 API 응답을 KeywordGraph 형식으로 변환
+  // 그래프 API 응답 변환
   const graphData = useMemo(() => {
     if (!graphResponse) {
       return {
@@ -56,8 +83,12 @@ export default function MainPage() {
     const nodes = []
     const links = []
 
-    // 사진 노드
-    ;(graphResponse.nodes || []).forEach((photo) => {
+    // 사진 노드: 홈에 표시할 사진만 사용
+    const graphPhotos = (graphResponse.nodes || []).filter(
+      (photo) => visiblePhotoIds.has(String(photo.id)),
+    )
+
+    graphPhotos.forEach((photo) => {
       nodes.push({
         id: `p:${photo.id}`,
         type: 'photo',
@@ -66,19 +97,18 @@ export default function MainPage() {
       })
     })
 
-    // 키워드 노드
-    ;(graphResponse.keyword_nodes || []).forEach((keyword) => {
-      nodes.push({
-        id: `k:${keyword.id}`,
-        type: 'keyword',
-        keywordId: keyword.id,
-        label: keyword.name_ko,
-        count: Number(keyword.photo_count) || 1,
-      })
-    })
-
     // 사진과 키워드 연결
-    ;(graphResponse.photo_keyword_edges || []).forEach((edge) => {
+    const visiblePhotoKeywordEdges = (
+      graphResponse.photo_keyword_edges || []
+    ).filter((edge) =>
+      visiblePhotoIds.has(String(edge.photo_id)),
+    )
+
+    const connectedKeywordIds = new Set()
+
+    visiblePhotoKeywordEdges.forEach((edge) => {
+      connectedKeywordIds.add(String(edge.keyword_id))
+
       links.push({
         source: `p:${edge.photo_id}`,
         target: `k:${edge.keyword_id}`,
@@ -86,20 +116,41 @@ export default function MainPage() {
       })
     })
 
-    // 사진 간 연결
-    ;(graphResponse.edges || []).forEach((edge) => {
-      links.push({
-        source: `p:${edge.src_id}`,
-        target: `p:${edge.dst_id}`,
-        score: Number(edge.weight) * 100,
+    // 연결된 키워드 노드만 표시
+    ;(graphResponse.keyword_nodes || [])
+      .filter((keyword) =>
+        connectedKeywordIds.has(String(keyword.id)),
+      )
+      .forEach((keyword) => {
+        nodes.push({
+          id: `k:${keyword.id}`,
+          type: 'keyword',
+          keywordId: keyword.id,
+          label: keyword.name_ko,
+          count: Number(keyword.photo_count) || 1,
+        })
       })
-    })
+
+    // 사진 간 연결: 표시되는 사진끼리만 연결
+    ;(graphResponse.edges || [])
+      .filter(
+        (edge) =>
+          visiblePhotoIds.has(String(edge.src_id)) &&
+          visiblePhotoIds.has(String(edge.dst_id)),
+      )
+      .forEach((edge) => {
+        links.push({
+          source: `p:${edge.src_id}`,
+          target: `p:${edge.dst_id}`,
+          score: Number(edge.weight) * 100,
+        })
+      })
 
     return {
       nodes,
       links,
     }
-  }, [graphResponse])
+  }, [graphResponse, visiblePhotoIds])
 
   const isLoading = graphLoading || photoLoading
   const isError = graphError || photoError
@@ -158,7 +209,9 @@ export default function MainPage() {
   if (isLoading) {
     return (
       <div className="flex h-full min-h-[500px] items-center justify-center bg-neutral-900">
-        <p className="text-white">사진과 그래프를 불러오는 중...</p>
+        <p className="text-white">
+          사진과 그래프를 불러오는 중...
+        </p>
       </div>
     )
   }

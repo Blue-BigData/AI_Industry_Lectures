@@ -1,37 +1,41 @@
 
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useUploadPhoto, useUpdateKeywords } from '@/features/photos/hooks'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  useUploadPhoto,
+  useUpdateKeywords,
+  showPhoto,
+} from '@/features/photos/hooks'
 
 const HARMFUL_MESSAGE = `이 사진은 업로드할 수 없어요.
 AI가 사진을 자동으로 검사한 결과, 폭력적이거나 선정적인 내용 등이 포함되었을 수 있다고 판단했어요.
 차단된 사진은 저장되지 않아요.`
 
 export default function UploadPage() {
-  const nav = useNavigate()
+  const queryClient = useQueryClient()
   const upload = useUploadPhoto()
   const update = useUpdateKeywords()
 
   const [photo, setPhoto] = useState(null)
   const [text, setText] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
 
-  // AI 키워드 최대 3개, 사용자 키워드 최대 1개
+  // AI 키워드 최대 3개
   const allKeywords = photo?.keywords ?? []
 
   const aiKeywords = allKeywords
     .filter((k) => k.source !== 'user')
     .slice(0, 3)
 
+  // 사용자 키워드 최대 1개
   const userKeywords = allKeywords
     .filter((k) => k.source === 'user')
     .slice(0, 1)
 
-  const keywords = [...aiKeywords, ...userKeywords]
   const mine = userKeywords[0]
-
   const isRejected = photo?.moderation === 'rejected'
 
-  // 사진 선택 즉시 기존처럼 AI 분석 및 업로드 요청
+  // 사진 선택
   const handleFile = (e) => {
     const file = e.target.files?.[0]
 
@@ -39,7 +43,9 @@ export default function UploadPage() {
 
     setPhoto(null)
     setText('')
+    setConfirmed(false)
     upload.reset()
+    update.reset()
 
     upload.mutate(file, {
       onSuccess: (data) => {
@@ -52,7 +58,7 @@ export default function UploadPage() {
 
   // 키워드 수정
   const save = (next) => {
-    if (!photo?.id || isRejected) return
+    if (!photo?.id || isRejected || confirmed) return
 
     update.mutate(
       {
@@ -71,29 +77,48 @@ export default function UploadPage() {
     )
   }
 
-  // 키워드 삭제
+  // AI 키워드 삭제
   const removeKeyword = (keywordText) => {
-    if (keywords.length <= 1) return
+    const next = [
+      ...aiKeywords.filter((k) => k.text !== keywordText),
+      ...userKeywords,
+    ]
 
-    save(keywords.filter((k) => k.text !== keywordText))
+    save(next)
   }
 
   // 사용자 키워드 추가 및 수정
   const addMine = () => {
     const value = text.trim().replace(/^#/, '')
 
-    if (!value) return
+    if (!value || confirmed) return
 
-    save([
+    const next = [
       ...aiKeywords,
       {
         text: value,
         score: 100,
         source: 'user',
       },
-    ])
+    ]
 
+    save(next)
     setText('')
+  }
+
+  // 업로드 버튼 클릭
+  const handleConfirmUpload = async () => {
+    if (!photo?.id || isRejected || update.isPending) return
+
+    // 숨김 해제하여 홈 그래프에 표시
+    showPhoto(photo.id)
+
+    setConfirmed(true)
+
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['photos'] }),
+      queryClient.invalidateQueries({ queryKey: ['graph'] }),
+    ])
   }
 
   // 유해성 오류 판별
@@ -121,9 +146,6 @@ export default function UploadPage() {
       upload.error?.response?.data?.detail ??
       '사진 업로드에 실패했어요. 다시 시도해 주세요.'
 
-  // 다른 사진 선택
-  
-
   return (
     <div className="mx-auto max-w-4xl p-6">
       <h1 className="mb-6 text-2xl font-bold">
@@ -131,7 +153,6 @@ export default function UploadPage() {
       </h1>
 
       <div className="grid gap-6 md:grid-cols-2">
-
         {/* 사진 선택 및 미리보기 */}
         <label className="flex min-h-80 cursor-pointer items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-neutral-600 hover:bg-neutral-800/50">
           {photo?.url || photo?.blob_url || photo?.thumb_url ? (
@@ -158,7 +179,6 @@ export default function UploadPage() {
         </label>
 
         <div className="space-y-5 rounded-xl bg-neutral-800 p-5">
-
           {/* 업로드 오류 */}
           {upload.isError && (
             <div className="space-y-3">
@@ -173,7 +193,6 @@ export default function UploadPage() {
                   accept="image/*"
                   className="hidden"
                   onChange={handleFile}
-                  disabled={upload.isPending}
                 />
               </label>
             </div>
@@ -199,7 +218,7 @@ export default function UploadPage() {
             </p>
           )}
 
-          {/* 분석 성공 후 */}
+          {/* 분석 성공 */}
           {photo && (
             <>
               {isRejected ? (
@@ -237,13 +256,15 @@ export default function UploadPage() {
                         >
                           #{k.text}
 
-                          <button
-                            onClick={() => removeKeyword(k.text)}
-                            disabled={update.isPending}
-                            className="font-bold opacity-60 hover:opacity-100"
-                          >
-                            ×
-                          </button>
+                          {!confirmed && (
+                            <button
+                              onClick={() => removeKeyword(k.text)}
+                              disabled={update.isPending}
+                              className="font-bold opacity-60 hover:opacity-100"
+                            >
+                              ×
+                            </button>
+                          )}
                         </span>
                       ))}
                     </div>
@@ -258,44 +279,68 @@ export default function UploadPage() {
                       </span>
                     </p>
 
-                    <div className="flex gap-2">
-                      <input
-                        value={text}
-                        onChange={(e) => setText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') addMine()
-                        }}
-                        maxLength={10}
-                        placeholder={
-                          mine
-                            ? `현재: #${mine.text}`
-                            : '예: 하와이'
-                        }
-                        className="min-w-0 flex-1 rounded bg-neutral-900 px-3 py-2 text-sm outline-none"
-                      />
+                    {/* 추가된 사용자 키워드 태그 */}
+                    {mine && (
+                      <div className="mb-3 flex flex-wrap gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-green-200 px-3 py-1.5 text-sm text-neutral-900">
+                          #{mine.text}
 
-                      <button
-                        onClick={addMine}
-                        disabled={update.isPending}
-                        className="rounded bg-amber-300 px-4 text-sm font-semibold text-neutral-900 disabled:opacity-50"
-                      >
-                        {mine ? '수정' : '추가'}
-                      </button>
-                    </div>
+                          {!confirmed && (
+                            <button
+                              onClick={() => setText(mine.text)}
+                              className="font-bold opacity-60 hover:opacity-100"
+                            >
+                              수정
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                    )}
+
+                    {!confirmed && (
+                      <div className="flex gap-2">
+                        <input
+                          value={text}
+                          onChange={(e) => setText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              addMine()
+                            }
+                          }}
+                          maxLength={10}
+                          placeholder="예: 하와이"
+                          className="min-w-0 flex-1 rounded bg-neutral-900 px-3 py-2 text-sm outline-none"
+                        />
+
+                        <button
+                          onClick={addMine}
+                          disabled={update.isPending || !text.trim()}
+                          className="rounded bg-amber-300 px-4 text-sm font-semibold text-neutral-900 disabled:opacity-50"
+                        >
+                          {mine ? '수정' : '추가'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="rounded-lg bg-green-900/60 px-3 py-2 text-sm text-green-200">
                     유해성 검사 통과
                   </div>
 
-                  {/* 업로드 완료 후 홈 이동 없이 화면 유지 */}
-                  <button
-                    onClick={() => nav('/')}
-                    disabled={update.isPending}
-                    className="w-full rounded-lg bg-amber-300 py-3 font-semibold text-neutral-900 disabled:opacity-50"
-                  >
-                    업로드
-                  </button>
+                  {confirmed ? (
+                    <p className="rounded-lg bg-green-900/60 px-3 py-3 text-center text-sm text-green-200">
+                      사진 업로드가 완료되었어요. 홈 그래프에 반영됩니다.
+                    </p>
+                  ) : (
+                    <button
+                      onClick={handleConfirmUpload}
+                      disabled={update.isPending}
+                      className="w-full rounded-lg bg-amber-300 py-3 font-semibold text-neutral-900 disabled:opacity-50"
+                    >
+                      업로드
+                    </button>
+                  )}
                 </>
               )}
             </>
