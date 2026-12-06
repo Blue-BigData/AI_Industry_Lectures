@@ -44,7 +44,7 @@ const resizeToDataUrl = (file, max = 600) =>
     reader.readAsDataURL(file)
   })
 
-// 사진 업로드
+// 사진 파일 업로드
 export const uploadPhoto = async (file, options = {}) => {
   if (MOCK) {
     const image = await resizeToDataUrl(file)
@@ -56,10 +56,8 @@ export const uploadPhoto = async (file, options = {}) => {
 
   const formData = new FormData()
 
-  // 필수 항목
   formData.append('file', file)
 
-  // 선택 항목
   if (options.nickname) {
     formData.append('nickname', options.nickname)
   }
@@ -82,6 +80,12 @@ export const uploadPhoto = async (file, options = {}) => {
     .then((r) => r.data)
 }
 
+// 사진 메타데이터 등록
+export const registerPhoto = (body) =>
+  apiClient
+    .post('/api/photos/register', body)
+    .then((r) => r.data)
+
 // 사진 전체 조회
 export const getPhotos = () =>
   apiClient.get('/api/photos').then((r) => r.data)
@@ -98,6 +102,12 @@ export const deletePhoto = (photoId) =>
 export const updateKeywords = (photoId, keywords) =>
   apiClient
     .patch(`/api/photos/${photoId}/keywords`, { keywords })
+    .then((r) => r.data)
+
+// 사진에 연결된 키워드 해제
+export const deletePhotoKeyword = (photoId, keywordId) =>
+  apiClient
+    .delete(`/api/photos/${photoId}/keywords/${keywordId}`)
     .then((r) => r.data)
 
 // 관련 사진 조회
