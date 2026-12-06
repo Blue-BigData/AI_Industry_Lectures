@@ -13,12 +13,17 @@ import secrets
 import time
 from typing import Optional
 
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException
 
 from config import settings
 from database import get_db
 from schemas.auth import AuthUserOut, LoginRequest, LoginResponse, SignupRequest
+from pathlib import Path
+from fastapi.security import HTTPBearer
 
+
+
+bearer_scheme = HTTPBearer(auto_error=False)
 
 def _token_secret() -> bytes:
     secret = os.getenv("AUTH_SECRET_KEY", "").strip()
@@ -85,43 +90,183 @@ def get_optional_user(authorization: Optional[str] = Header(default=None)) -> Op
         return None
     return decode_access_token(parts[1].strip())
 
+def _seed_default_photos(cursor, user_id: int, nickname: str) -> None:
+    """신규 사용자에게 기본 샘플 사진 3장과 키워드를 등록한다."""
+
+    # 이미 사진이 있는 사용자는 중복 등록하지 않는다.
+    cursor.execute(
+        "SELECT COUNT(*) FROM dbo.photos WHERE user_id = ?",
+        user_id,
+    )
+    if int(cursor.fetchone()[0]) > 0:
+        return
+
+    # Azure Blob 업로드 결과 manifest 읽기
+    base_dir = Path(__file__).resolve().parents[1]
+    manifest_path = base_dir / "default_photos" / "manifest.json"
+
+    if not manifest_path.exists():
+        raise RuntimeError("기본 샘플 사진 manifest.json을 찾을 수 없습니다.")
+
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        default_photos = json.load(f)
+
+    # 파일별 기본 키워드
+    sample_keywords = {
+        "sample_1.jpg": ["고래", "바다", "물보라", "해양", "자연"],
+        "sample_2.jpg": ["바다", "해변", "바위", "노을", "풍경"],
+        "sample_3.jpg": ["강아지", "골든 리트리버", "반려동물", "잔디", "동물"],
+    }
+
+    for photo in default_photos:
+        filename = photo["filename"]
+
+        # 사용자 소유의 사진 레코드 생성
+        cursor.execute(
+            """
+            INSERT INTO dbo.photos (
+                user_id,
+                nickname,
+                blob_path,
+                thumb_path,
+                blob_url,
+                thumb_url,
+                is_sample,
+                is_analyzed
+            )
+            OUTPUT INSERTED.id
+            VALUES (?, ?, ?, ?, ?, ?, 1, 0)
+            """,
+            user_id,
+            nickname,
+            photo["blob_path"],
+            photo["thumb_path"],
+            photo["blob_url"],
+            photo["thumb_url"],
+        )
+
+        photo_id = int(cursor.fetchone()[0])
+
+        # 사진에 연결할 키워드 생성 또는 기존 키워드 조회
+        for keyword_name in sample_keywords.get(filename, []):
+            cursor.execute(
+                "SELECT id FROM dbo.keywords WHERE name_ko = ?",
+                keyword_name,
+            )
+            keyword_row = cursor.fetchone()
+
+            if keyword_row:
+                keyword_id = int(keyword_row[0])
+            else:
+                cursor.execute(
+                    """
+                    INSERT INTO dbo.keywords (category, name_ko)
+                    OUTPUT INSERTED.id
+                    VALUES (?, ?)
+                    """,
+                    "general",
+                    keyword_name,
+                )
+                keyword_id = int(cursor.fetchone()[0])
+
+            # 사진과 키워드 연결
+            cursor.execute(
+                """
+                INSERT INTO dbo.photo_keywords (
+                    photo_id,
+                    keyword_id,
+                    score,
+                    source
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                photo_id,
+                keyword_id,
+                1.0,
+                "ai",
+            )
 
 def signup_user(body: SignupRequest) -> AuthUserOut:
-    """새 계정을 등록한다."""
+    """새 계정을 등록하고 기본 샘플 사진을 제공한다."""
     email = body.email.lower()
     nickname = body.nickname
     pw_hash = hash_password(body.password)
 
     with get_db(commit=True) as cursor:
-        cursor.execute("SELECT id FROM dbo.users WHERE email = ?", email)
-        if cursor.fetchone():
-            raise HTTPException(status_code=409, detail="이미 가입된 이메일이에요.")
+        cursor.execute(
+            "SELECT id FROM dbo.users WHERE email = ?",
+            email,
+        )
 
-        cursor.execute("SELECT id, email FROM dbo.users WHERE nickname = ?", nickname)
+        if cursor.fetchone():
+            raise HTTPException(
+                status_code=409,
+                detail="이미 가입된 이메일이에요.",
+            )
+
+        cursor.execute(
+            "SELECT id, email FROM dbo.users WHERE nickname = ?",
+            nickname,
+        )
         existing_nick = cursor.fetchone()
+
         if existing_nick:
-            # 이메일 없이 임시로 생성된 닉네임 레코드면 해당 레코드에 이메일/비밀번호를 연결
+            # 기존 임시 계정을 정식 계정으로 전환
             if existing_nick[1] is None:
                 uid = int(existing_nick[0])
+
                 cursor.execute(
-                    "UPDATE dbo.users SET email = ?, password_hash = ? WHERE id = ?",
+                    """
+                    UPDATE dbo.users
+                    SET email = ?, password_hash = ?
+                    WHERE id = ?
+                    """,
                     email,
                     pw_hash,
                     uid,
                 )
-                return AuthUserOut(id=uid, email=email, nickname=nickname)
-            raise HTTPException(status_code=409, detail="이미 사용 중인 닉네임이에요.")
 
+                _seed_default_photos(cursor, uid, nickname)
+
+                return AuthUserOut(
+                    id=uid,
+                    email=email,
+                    nickname=nickname,
+                )
+
+            raise HTTPException(
+                status_code=409,
+                detail="이미 사용 중인 닉네임이에요.",
+            )
+
+        # 신규 사용자 생성
         cursor.execute(
-            "INSERT INTO dbo.users (email, password_hash, nickname) "
-            "OUTPUT INSERTED.id, INSERTED.email, INSERTED.nickname "
-            "VALUES (?, ?, ?)",
+            """
+            INSERT INTO dbo.users (
+                email,
+                password_hash,
+                nickname
+            )
+            OUTPUT INSERTED.id, INSERTED.email, INSERTED.nickname
+            VALUES (?, ?, ?)
+            """,
             email,
             pw_hash,
             nickname,
         )
+
         row = cursor.fetchone()
-        return AuthUserOut(id=int(row[0]), email=row[1], nickname=row[2])
+
+        user = AuthUserOut(
+            id=int(row[0]),
+            email=row[1],
+            nickname=row[2],
+        )
+
+        # 기본 샘플 사진 등록
+        _seed_default_photos(cursor, user.id, user.nickname)
+
+        return user
 
 
 def login_user(body: LoginRequest) -> LoginResponse:
@@ -142,26 +287,40 @@ def login_user(body: LoginRequest) -> LoginResponse:
 
 
 
-def get_current_user(authorization: Optional[str] = Header(default=None)) -> AuthUserOut:
+def get_current_user(
+    credentials = Depends(bearer_scheme),
+) -> AuthUserOut:
     """유효한 Bearer 토큰을 필수로 요구하고 DB에 존재하는 사용자를 반환한다."""
-    if not authorization:
-        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
-    parts = authorization.split(" ", 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise HTTPException(status_code=401, detail="인증 토큰 형식이 올바르지 않습니다.")
 
-    user = decode_access_token(parts[1].strip())
+    if credentials is None:
+        raise HTTPException(
+            status_code=401,
+            detail="로그인이 필요합니다.",
+        )
+
+    user = decode_access_token(credentials.credentials)
+
     if user is None:
-        raise HTTPException(status_code=401, detail="인증 토큰이 유효하지 않습니다.")
+        raise HTTPException(
+            status_code=401,
+            detail="인증 토큰이 유효하지 않습니다.",
+        )
 
-    # 서명된 토큰이어도 DB에서 삭제된 계정이면 접근을 차단한다.
     with get_db(commit=False) as cursor:
         cursor.execute(
             "SELECT id, email, nickname FROM dbo.users WHERE id = ?",
             user.id,
         )
         row = cursor.fetchone()
-        if not row:
-            raise HTTPException(status_code=401, detail="사용자 계정을 찾을 수 없습니다.")
 
-    return AuthUserOut(id=int(row[0]), email=row[1] or user.email, nickname=row[2])
+        if not row:
+            raise HTTPException(
+                status_code=401,
+                detail="사용자 계정을 찾을 수 없습니다.",
+            )
+
+    return AuthUserOut(
+        id=int(row[0]),
+        email=row[1] or user.email,
+        nickname=row[2],
+    )

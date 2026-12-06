@@ -384,46 +384,65 @@ def get_photo_detail(photo_id: int, user_id: int) -> PhotoDetail:
         return _attach_photo_sas_urls(result)
 
 
+
 def delete_photo(photo_id: int, user_id: int) -> None:
-    """사진과 임베딩, 그래프 엣지, 키워드/전시장 연결 및 Blob 파일을 삭제한다."""
+    """사진과 관련 데이터를 삭제한다. 샘플 사진의 공용 Blob은 유지한다."""
     blob_path: Optional[str] = None
     thumb_path: Optional[str] = None
+    is_sample = False
 
     with get_db(commit=True) as cursor:
         cursor.execute(
-            "SELECT blob_path, thumb_path FROM dbo.photos WHERE id = ? AND user_id = ?",
+            """
+            SELECT blob_path, thumb_path, is_sample
+            FROM dbo.photos
+            WHERE id = ? AND user_id = ?
+            """,
             photo_id,
             user_id,
         )
         row = cursor.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="사진을 찾을 수 없습니다.")
-        blob_path, thumb_path = row[0], row[1]
 
-        # 사진을 참조하는 관계 데이터를 먼저 명시적으로 정리한다.
-        # edges는 FK가 NO ACTION이므로 반드시 사진보다 먼저 삭제해야 한다.
+        if not row:
+            raise HTTPException(
+                status_code=404,
+                detail="사진을 찾을 수 없습니다.",
+            )
+
+        blob_path = row[0]
+        thumb_path = row[1]
+        is_sample = bool(row[2])
+
+        # 사진을 참조하는 관계 데이터 정리
         cursor.execute(
             "DELETE FROM dbo.edges WHERE src_id = ? OR dst_id = ?",
             photo_id,
             photo_id,
         )
+
         cursor.execute(
             "DELETE FROM dbo.photo_keywords WHERE photo_id = ?",
             photo_id,
         )
+
         cursor.execute(
             "DELETE FROM dbo.exhibition_photos WHERE photo_id = ?",
             photo_id,
         )
 
-        # embedding은 photos.embedding 컬럼에 저장되므로 사진 행 삭제와 함께 제거된다.
-        cursor.execute("DELETE FROM dbo.photos WHERE id = ? AND user_id = ?", photo_id, user_id)
+        # DB 사진 레코드 삭제
+        cursor.execute(
+            "DELETE FROM dbo.photos WHERE id = ? AND user_id = ?",
+            photo_id,
+            user_id,
+        )
 
-    try:
-        delete_photo_blobs(blob_path, thumb_path)
-    except Exception as exc:
-        # DB 삭제는 커밋되었으므로 Blob 삭제 실패는 로그만 남김
-        print(f"Blob 삭제 중 경고 (photo_id={photo_id}): {exc}")
+    # 샘플 사진은 다른 사용자도 같은 Blob을 공유하므로 실제 파일은 삭제하지 않는다.
+    if not is_sample:
+        try:
+            delete_photo_blobs(blob_path, thumb_path)
+        except Exception as exc:
+            print(f"Blob 삭제 중 경고 (photo_id={photo_id}): {exc}")
 
 
 def patch_photo_keywords(

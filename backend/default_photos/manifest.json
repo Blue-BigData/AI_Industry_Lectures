@@ -1,0 +1,23 @@
+[
+    {
+        "filename": "sample_1.jpg",
+        "blob_path": "originals/f1687c1e4f4c4a42b496b1cf69b36c57.jpg",
+        "thumb_path": "thumbnails/f1687c1e4f4c4a42b496b1cf69b36c57_thumb.jpg",
+        "blob_url": "https://smuteam82214279187.blob.core.windows.net/memorygraph-photos/originals/f1687c1e4f4c4a42b496b1cf69b36c57.jpg",
+        "thumb_url": "https://smuteam82214279187.blob.core.windows.net/memorygraph-photos/thumbnails/f1687c1e4f4c4a42b496b1cf69b36c57_thumb.jpg"
+    },
+    {
+        "filename": "sample_2.jpg",
+        "blob_path": "originals/1b6c56ee496448edaa80957aa7fbb257.jpg",
+        "thumb_path": "thumbnails/1b6c56ee496448edaa80957aa7fbb257_thumb.jpg",
+        "blob_url": "https://smuteam82214279187.blob.core.windows.net/memorygraph-photos/originals/1b6c56ee496448edaa80957aa7fbb257.jpg",
+        "thumb_url": "https://smuteam82214279187.blob.core.windows.net/memorygraph-photos/thumbnails/1b6c56ee496448edaa80957aa7fbb257_thumb.jpg"
+    },
+    {
+        "filename": "sample_3.jpg",
+        "blob_path": "originals/0e6425bd57f64b299740df4621ac419a.jpg",
+        "thumb_path": "thumbnails/0e6425bd57f64b299740df4621ac419a_thumb.jpg",
+        "blob_url": "https://smuteam82214279187.blob.core.windows.net/memorygraph-photos/originals/0e6425bd57f64b299740df4621ac419a.jpg",
+        "thumb_url": "https://smuteam82214279187.blob.core.windows.net/memorygraph-photos/thumbnails/0e6425bd57f64b299740df4621ac419a_thumb.jpg"
+    }
+]
