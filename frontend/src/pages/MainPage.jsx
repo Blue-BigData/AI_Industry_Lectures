@@ -1,24 +1,25 @@
 
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 
 import KeywordGraph from '@/features/graph/components/KeywordGraph'
 import RelatedPanel from '@/features/graph/components/RelatedPanel'
 
 import { useGraph } from '@/features/graph/hooks'
 import { usePhotos } from '@/features/photos/hooks'
+import { deletePhoto } from '@/features/photos/api'
 
 export default function MainPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
 
-  // 실제 백엔드 그래프 API
   const {
     data: graphResponse,
     isLoading: graphLoading,
     isError: graphError,
   } = useGraph()
 
-  // 실제 백엔드 사진 API
   const {
     data: photoResponse,
     isLoading: photoLoading,
@@ -26,6 +27,9 @@ export default function MainPage() {
   } = usePhotos()
 
   const [center, setCenter] = useState(null)
+  const [selectedPhoto, setSelectedPhoto] = useState(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
 
   // 사진 API 응답을 배열로 정리
   const photos = useMemo(() => {
@@ -40,7 +44,7 @@ export default function MainPage() {
     return []
   }, [photoResponse])
 
-  // 그래프 API 응답을 기존 KeywordGraph 형식으로 변환
+  // 그래프 API 응답을 KeywordGraph 형식으로 변환
   const graphData = useMemo(() => {
     if (!graphResponse) {
       return {
@@ -52,7 +56,7 @@ export default function MainPage() {
     const nodes = []
     const links = []
 
-    // 1. 사진 노드 생성
+    // 사진 노드
     ;(graphResponse.nodes || []).forEach((photo) => {
       nodes.push({
         id: `p:${photo.id}`,
@@ -62,7 +66,7 @@ export default function MainPage() {
       })
     })
 
-    // 2. 키워드 노드 생성
+    // 키워드 노드
     ;(graphResponse.keyword_nodes || []).forEach((keyword) => {
       nodes.push({
         id: `k:${keyword.id}`,
@@ -73,7 +77,7 @@ export default function MainPage() {
       })
     })
 
-    // 3. 사진과 키워드 연결
+    // 사진과 키워드 연결
     ;(graphResponse.photo_keyword_edges || []).forEach((edge) => {
       links.push({
         source: `p:${edge.photo_id}`,
@@ -82,7 +86,7 @@ export default function MainPage() {
       })
     })
 
-    // 4. 사진 간 연결 (현재 백엔드 응답에서는 빈 배열)
+    // 사진 간 연결
     ;(graphResponse.edges || []).forEach((edge) => {
       links.push({
         source: `p:${edge.src_id}`,
@@ -100,7 +104,57 @@ export default function MainPage() {
   const isLoading = graphLoading || photoLoading
   const isError = graphError || photoError
 
-  // 로딩 화면
+  // 사진 또는 키워드 노드 클릭
+  const handleNodeClick = (node) => {
+    setDeleteError('')
+
+    if (node.type === 'keyword') {
+      setCenter(node.label)
+      setSelectedPhoto(null)
+      return
+    }
+
+    if (node.type === 'photo') {
+      setSelectedPhoto(node)
+      setCenter(null)
+    }
+  }
+
+  // 사진 삭제
+  const handleDeletePhoto = async () => {
+    if (!selectedPhoto?.photoId || isDeleting) return
+
+    const confirmed = window.confirm(
+      '이 사진을 삭제할까요?\n삭제하면 그래프에서도 사라집니다.',
+    )
+
+    if (!confirmed) return
+
+    try {
+      setIsDeleting(true)
+      setDeleteError('')
+
+      await deletePhoto(selectedPhoto.photoId)
+
+      setSelectedPhoto(null)
+      setCenter(null)
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['photos'] }),
+        queryClient.invalidateQueries({ queryKey: ['graph'] }),
+      ])
+    } catch (error) {
+      console.error('사진 삭제 실패:', error)
+
+      setDeleteError(
+        error.response?.data?.message ||
+        '사진 삭제에 실패했어요. 잠시 후 다시 시도해 주세요.',
+      )
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
   if (isLoading) {
     return (
       <div className="flex h-full min-h-[500px] items-center justify-center bg-neutral-900">
@@ -109,7 +163,6 @@ export default function MainPage() {
     )
   }
 
-  // 오류 화면
   if (isError) {
     return (
       <div className="flex h-full min-h-[500px] flex-col items-center justify-center gap-3 bg-neutral-900">
@@ -141,15 +194,12 @@ export default function MainPage() {
         </div>
       )}
 
-      {/* 그래프 표시 */}
+      {/* 그래프 */}
       {photos.length > 0 && graphData.nodes.length > 0 && (
         <KeywordGraph
           data={graphData}
-          onNodeClick={(node) => {
-            if (node.type === 'keyword') {
-              setCenter(node.label)
-            }
-          }}
+          selectedId={selectedPhoto?.id}
+          onNodeClick={handleNodeClick}
         />
       )}
 
@@ -160,10 +210,48 @@ export default function MainPage() {
         </div>
       )}
 
+      {/* 사진 선택 시 삭제 버튼 */}
+      {selectedPhoto && (
+        <div className="absolute right-4 top-4 z-20 flex flex-col items-end gap-2">
+          <div className="rounded-lg bg-neutral-800/95 p-3 shadow-lg">
+            <p className="mb-2 text-sm text-white">
+              선택한 사진을 삭제할까요?
+            </p>
+
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  setSelectedPhoto(null)
+                  setDeleteError('')
+                }}
+                disabled={isDeleting}
+                className="rounded-md bg-neutral-600 px-3 py-2 text-sm text-white"
+              >
+                취소
+              </button>
+
+              <button
+                onClick={handleDeletePhoto}
+                disabled={isDeleting}
+                className="rounded-md bg-red-500 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {isDeleting ? '삭제 중...' : '사진 삭제'}
+              </button>
+            </div>
+          </div>
+
+          {deleteError && (
+            <p className="max-w-64 rounded-lg bg-red-900/90 p-2 text-sm text-red-200">
+              {deleteError}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* 키워드 선택 안내 */}
-      {!center && photos.length > 0 && (
+      {!center && !selectedPhoto && photos.length > 0 && (
         <p className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full bg-neutral-800/90 px-4 py-2 text-sm text-neutral-200">
-          노란 키워드를 누르면 연결된 키워드를 볼 수 있어요
+          사진을 누르면 삭제할 수 있고, 노란 키워드를 누르면 연결된 사진을 볼 수 있어요
         </p>
       )}
 
