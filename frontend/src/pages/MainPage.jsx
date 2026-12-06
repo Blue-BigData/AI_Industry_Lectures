@@ -7,19 +7,18 @@ import KeywordGraph from '@/features/graph/components/KeywordGraph'
 import RelatedPanel from '@/features/graph/components/RelatedPanel'
 
 import { useGraph } from '@/features/graph/hooks'
-import { usePhotos } from '@/features/photos/hooks'
+import { usePhotos, getHiddenPhotoIds } from '@/features/photos/hooks'
 import { deletePhoto } from '@/features/photos/api'
 
-const HIDDEN_PHOTOS_KEY = 'memoryGraphHiddenPhotos'
+const CONFIRMED_KEYWORDS_KEY = 'memoryGraphConfirmedKeywords'
 
-function getHiddenPhotoIds() {
-  try {
-    return JSON.parse(
-      localStorage.getItem(HIDDEN_PHOTOS_KEY) || '[]',
-    ).map((id) => String(id))
-  } catch {
-    return []
-  }
+// 키워드 비교 시 #, 공백, 대소문자 차이 제거
+const normalizeKeyword = (value) => {
+  return String(value || '')
+    .replace(/^#/, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toLowerCase()
 }
 
 export default function MainPage() {
@@ -43,35 +42,63 @@ export default function MainPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
 
-  // 숨김 사진 ID
-  const hiddenPhotoIds = useMemo(
-    () => new Set(getHiddenPhotoIds()),
-    [],
-  )
-
   // 사진 API 응답을 배열로 정리
   const photos = useMemo(() => {
-    let result = []
-
     if (Array.isArray(photoResponse)) {
-      result = photoResponse
-    } else if (Array.isArray(photoResponse?.photos)) {
-      result = photoResponse.photos
+      return photoResponse
     }
 
-    // 업로드 버튼을 누르지 않은 사진 제외
-    return result.filter(
-      (photo) => !hiddenPhotoIds.has(String(photo.id)),
+    if (Array.isArray(photoResponse?.photos)) {
+      return photoResponse.photos
+    }
+
+    return []
+  }, [photoResponse])
+
+  // 업로드 버튼을 누르지 않은 사진 제외
+  const visiblePhotos = useMemo(() => {
+    const hiddenIds = getHiddenPhotoIds().map(String)
+
+    return photos.filter(
+      (photo) => !hiddenIds.includes(String(photo.id)),
     )
-  }, [photoResponse, hiddenPhotoIds])
+  }, [photos])
 
-  // 홈에 표시할 사진 ID
-  const visiblePhotoIds = useMemo(
-    () => new Set(photos.map((photo) => String(photo.id))),
-    [photos],
-  )
+  // 홈 그래프에 표시할 사진 ID
+  const visiblePhotoIds = useMemo(() => {
+    return new Set(
+      visiblePhotos.map((photo) => String(photo.id)),
+    )
+  }, [visiblePhotos])
 
-  // 그래프 API 응답 변환
+  // 사진별로 업로드 화면에서 실제 확정한 키워드만 가져오기
+  const allowedKeywords = useMemo(() => {
+    const result = {}
+
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem(CONFIRMED_KEYWORDS_KEY) || '{}',
+      )
+
+      visiblePhotos.forEach((photo) => {
+        const photoId = String(photo.id)
+
+        const keywords = Array.isArray(saved[photoId])
+          ? saved[photoId]
+          : []
+
+        result[photoId] = keywords
+          .map((keyword) => normalizeKeyword(keyword))
+          .filter(Boolean)
+      })
+    } catch (error) {
+      console.error('확정 키워드 조회 실패:', error)
+    }
+
+    return result
+  }, [visiblePhotos])
+
+  // 그래프 API 응답을 업로드 페이지의 키워드 기준으로 변환
   const graphData = useMemo(() => {
     if (!graphResponse) {
       return {
@@ -79,16 +106,40 @@ export default function MainPage() {
         links: [],
       }
     }
-
+    console.log('전체 그래프 응답:', graphResponse)
+    console.log('사진별 확정 키워드:', allowedKeywords)
+    console.log(
+      '사진-키워드 연결 데이터:',
+      graphResponse.photo_keyword_edges,
+    )
+    console.log(
+      '키워드 노드 데이터:',
+      graphResponse.keyword_nodes,
+    )
     const nodes = []
     const links = []
 
-    // 사진 노드: 홈에 표시할 사진만 사용
-    const graphPhotos = (graphResponse.nodes || []).filter(
-      (photo) => visiblePhotoIds.has(String(photo.id)),
-    )
+    const keywordNodeMap = {}
 
-    graphPhotos.forEach((photo) => {
+    // 그래프 API의 키워드 노드 정보 저장
+    ;(graphResponse.keyword_nodes || []).forEach((keyword) => {
+      const label =
+        keyword.name_ko ||
+        keyword.label ||
+        keyword.name ||
+        ''
+
+      keywordNodeMap[String(keyword.id)] = {
+        id: String(keyword.id),
+        label: normalizeKeyword(label),
+        originalLabel: label,
+      }
+    })
+
+    // 사진 노드
+    ;(graphResponse.nodes || []).forEach((photo) => {
+      if (!visiblePhotoIds.has(String(photo.id))) return
+
       nodes.push({
         id: `p:${photo.id}`,
         type: 'photo',
@@ -98,59 +149,81 @@ export default function MainPage() {
     })
 
     // 사진과 키워드 연결
-    const visiblePhotoKeywordEdges = (
-      graphResponse.photo_keyword_edges || []
-    ).filter((edge) =>
-      visiblePhotoIds.has(String(edge.photo_id)),
-    )
+    const keywordCounts = {}
 
-    const connectedKeywordIds = new Set()
+    ;(graphResponse.photo_keyword_edges || []).forEach((edge) => {
+      const photoId = String(edge.photo_id)
+      const keywordId = String(edge.keyword_id)
 
-    visiblePhotoKeywordEdges.forEach((edge) => {
-      connectedKeywordIds.add(String(edge.keyword_id))
+      // 홈에서 숨긴 사진 제외
+      if (!visiblePhotoIds.has(photoId)) return
+
+      const photoKeywords = allowedKeywords[photoId] || []
+      const graphKeyword = keywordNodeMap[keywordId]
+
+      if (!graphKeyword) return
+
+      // 업로드 화면에서 실제 확정한 키워드인지 확인
+      const isAllowed = photoKeywords.some((keyword) => {
+        return keyword === graphKeyword.label
+      })
+
+      if (!isAllowed) return
 
       links.push({
-        source: `p:${edge.photo_id}`,
-        target: `k:${edge.keyword_id}`,
+        source: `p:${photoId}`,
+        target: `k:${keywordId}`,
         score: Number(edge.score) * 100,
+      })
+
+      keywordCounts[keywordId] =
+        (keywordCounts[keywordId] || 0) + 1
+    })
+
+    // 실제 사진과 연결된 키워드 노드만 추가
+    ;(graphResponse.keyword_nodes || []).forEach((keyword) => {
+      const keywordId = String(keyword.id)
+      const count = keywordCounts[keywordId] || 0
+
+      if (count === 0) return
+
+      nodes.push({
+        id: `k:${keyword.id}`,
+        type: 'keyword',
+        keywordId: keyword.id,
+        label:
+          keyword.name_ko ||
+          keyword.label ||
+          keyword.name ||
+          '',
+        count,
       })
     })
 
-    // 연결된 키워드 노드만 표시
-    ;(graphResponse.keyword_nodes || [])
-      .filter((keyword) =>
-        connectedKeywordIds.has(String(keyword.id)),
-      )
-      .forEach((keyword) => {
-        nodes.push({
-          id: `k:${keyword.id}`,
-          type: 'keyword',
-          keywordId: keyword.id,
-          label: keyword.name_ko,
-          count: Number(keyword.photo_count) || 1,
-        })
-      })
+    // 사진 간 연결
+    ;(graphResponse.edges || []).forEach((edge) => {
+      const sourceId = String(edge.src_id)
+      const targetId = String(edge.dst_id)
 
-    // 사진 간 연결: 표시되는 사진끼리만 연결
-    ;(graphResponse.edges || [])
-      .filter(
-        (edge) =>
-          visiblePhotoIds.has(String(edge.src_id)) &&
-          visiblePhotoIds.has(String(edge.dst_id)),
-      )
-      .forEach((edge) => {
-        links.push({
-          source: `p:${edge.src_id}`,
-          target: `p:${edge.dst_id}`,
-          score: Number(edge.weight) * 100,
-        })
+      if (
+        !visiblePhotoIds.has(sourceId) ||
+        !visiblePhotoIds.has(targetId)
+      ) {
+        return
+      }
+
+      links.push({
+        source: `p:${edge.src_id}`,
+        target: `p:${edge.dst_id}`,
+        score: Number(edge.weight) * 100,
       })
+    })
 
     return {
       nodes,
       links,
     }
-  }, [graphResponse, visiblePhotoIds])
+  }, [graphResponse, visiblePhotoIds, allowedKeywords])
 
   const isLoading = graphLoading || photoLoading
   const isError = graphError || photoError
@@ -186,6 +259,22 @@ export default function MainPage() {
       setDeleteError('')
 
       await deletePhoto(selectedPhoto.photoId)
+
+      // 삭제한 사진의 확정 키워드도 제거
+      try {
+        const saved = JSON.parse(
+          localStorage.getItem(CONFIRMED_KEYWORDS_KEY) || '{}',
+        )
+
+        delete saved[String(selectedPhoto.photoId)]
+
+        localStorage.setItem(
+          CONFIRMED_KEYWORDS_KEY,
+          JSON.stringify(saved),
+        )
+      } catch (error) {
+        console.error('확정 키워드 삭제 실패:', error)
+      }
 
       setSelectedPhoto(null)
       setCenter(null)
@@ -234,7 +323,7 @@ export default function MainPage() {
     <div className="relative h-full min-h-[500px] overflow-hidden bg-neutral-900">
 
       {/* 사진이 없는 경우 */}
-      {photos.length === 0 && (
+      {visiblePhotos.length === 0 && (
         <div className="flex h-full flex-col items-center justify-center gap-3 text-neutral-300">
           <p>아직 사진이 없어요. 첫 사진을 올려보세요.</p>
 
@@ -248,7 +337,7 @@ export default function MainPage() {
       )}
 
       {/* 그래프 */}
-      {photos.length > 0 && graphData.nodes.length > 0 && (
+      {visiblePhotos.length > 0 && graphData.nodes.length > 0 && (
         <KeywordGraph
           data={graphData}
           selectedId={selectedPhoto?.id}
@@ -257,7 +346,7 @@ export default function MainPage() {
       )}
 
       {/* 그래프 데이터가 없는 경우 */}
-      {photos.length > 0 && graphData.nodes.length === 0 && (
+      {visiblePhotos.length > 0 && graphData.nodes.length === 0 && (
         <div className="flex h-full items-center justify-center text-neutral-300">
           그래프 데이터를 찾을 수 없어요.
         </div>
@@ -302,7 +391,7 @@ export default function MainPage() {
       )}
 
       {/* 키워드 선택 안내 */}
-      {!center && !selectedPhoto && photos.length > 0 && (
+      {!center && !selectedPhoto && visiblePhotos.length > 0 && (
         <p className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full bg-neutral-800/90 px-4 py-2 text-sm text-neutral-200">
           사진을 누르면 삭제할 수 있고, 노란 키워드를 누르면 연결된 사진을 볼 수 있어요
         </p>
@@ -313,7 +402,7 @@ export default function MainPage() {
         <RelatedPanel
           key={center}
           center={center}
-          photos={photos}
+          photos={visiblePhotos}
           onClose={() => setCenter(null)}
           onStart={(keywords) => {
             navigate('/exhibitions/new', {

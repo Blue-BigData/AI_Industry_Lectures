@@ -6,15 +6,19 @@ import {
   useUpdateKeywords,
   showPhoto,
 } from '@/features/photos/hooks'
+import { useNavigate } from 'react-router-dom'
 
 const HARMFUL_MESSAGE = `이 사진은 업로드할 수 없어요.
 AI가 사진을 자동으로 검사한 결과, 폭력적이거나 선정적인 내용 등이 포함되었을 수 있다고 판단했어요.
 차단된 사진은 저장되지 않아요.`
 
+const CONFIRMED_KEYWORDS_KEY = 'memoryGraphConfirmedKeywords'
+
 export default function UploadPage() {
   const queryClient = useQueryClient()
   const upload = useUploadPhoto()
   const update = useUpdateKeywords()
+  const nav = useNavigate()
 
   const [photo, setPhoto] = useState(null)
   const [text, setText] = useState('')
@@ -44,6 +48,7 @@ export default function UploadPage() {
     setPhoto(null)
     setText('')
     setConfirmed(false)
+
     upload.reset()
     update.reset()
 
@@ -109,6 +114,34 @@ export default function UploadPage() {
   // 업로드 버튼 클릭
   const handleConfirmUpload = async () => {
     if (!photo?.id || isRejected || update.isPending) return
+
+    // 업로드 화면에 실제 표시된 키워드만 가져오기
+    const confirmedKeywords = [
+      ...aiKeywords,
+      ...userKeywords,
+    ]
+      .map((keyword) => String(keyword.text || '').trim())
+      .filter((keyword) => keyword.length > 0)
+
+    // 중복 키워드 제거
+    const uniqueKeywords = [...new Set(confirmedKeywords)]
+
+    // 사진 ID별 확정 키워드 저장
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem(CONFIRMED_KEYWORDS_KEY) || '{}',
+      )
+
+      saved[String(photo.id)] = uniqueKeywords
+
+      localStorage.setItem(
+        CONFIRMED_KEYWORDS_KEY,
+        JSON.stringify(saved),
+      )
+    } catch (error) {
+      console.error('확정 키워드 저장 실패:', error)
+      return
+    }
 
     // 숨김 해제하여 홈 그래프에 표시
     showPhoto(photo.id)
@@ -328,10 +361,31 @@ export default function UploadPage() {
                     유해성 검사 통과
                   </div>
 
+                  {/* 업로드 완료 */}
                   {confirmed ? (
-                    <p className="rounded-lg bg-green-900/60 px-3 py-3 text-center text-sm text-green-200">
-                      사진 업로드가 완료되었어요. 홈 그래프에 반영됩니다.
-                    </p>
+                    <div className="space-y-3">
+                      <p className="rounded-lg bg-green-900/60 px-3 py-3 text-center text-sm text-green-200">
+                        사진 업로드가 완료되었어요. 홈 그래프에 반영됩니다.
+                      </p>
+
+                      <button
+                        onClick={() => nav('/')}
+                        className="w-full rounded-lg bg-amber-300 py-3 font-semibold text-neutral-900"
+                      >
+                        홈으로 가기
+                      </button>
+
+                      <label className="block w-full cursor-pointer rounded-lg border border-amber-300 py-3 text-center font-semibold text-amber-300">
+                        다른 사진 업로드하기
+
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={handleFile}
+                        />
+                      </label>
+                    </div>
                   ) : (
                     <button
                       onClick={handleConfirmUpload}
