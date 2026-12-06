@@ -1,16 +1,23 @@
 
-import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import DoorCard from '@/features/exhibitions/components/DoorCard'
-import { useExhibitions } from '@/features/exhibitions/hooks'
+import {
+  useExhibitions,
+  useDeleteExhibition,
+} from '@/features/exhibitions/hooks'
 import { usePhotos } from '@/features/photos/hooks'
 import { getVisited } from '@/lib/visited'
 
-const STORAGE_KEY = 'hiddenExhibitions'
-
 export default function ExhibitionListPage() {
-  const { data: exhibitionResponse = [], isLoading, isError } = useExhibitions()
+  const {
+    data: exhibitionResponse = [],
+    isLoading,
+    isError,
+  } = useExhibitions()
+
   const { data: photoResponse = [] } = usePhotos()
+
+  const deleteMutation = useDeleteExhibition()
 
   const exhibitions = Array.isArray(exhibitionResponse)
     ? exhibitionResponse
@@ -20,31 +27,13 @@ export default function ExhibitionListPage() {
     ? photoResponse
     : photoResponse?.photos || []
 
-  // 삭제한 전시장 ID 저장
-  const [hiddenIds, setHiddenIds] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-    } catch {
-      return []
-    }
-  })
-
-  // 삭제 목록 localStorage에 저장
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(hiddenIds))
-  }, [hiddenIds])
-
-  // 삭제하지 않은 전시장만 표시
-  const visibleExhibitions = exhibitions.filter(
-    (e) => !hiddenIds.includes(String(e.id))
-  )
-
+  // 방문한 전시장
   const visited = getVisited().filter((id) =>
-    visibleExhibitions.some((e) => String(e.id) === String(id))
+    exhibitions.some((e) => String(e.id) === String(id))
   )
 
-  const percent = visibleExhibitions.length
-    ? Math.round((visited.length / visibleExhibitions.length) * 100)
+  const percent = exhibitions.length
+    ? Math.round((visited.length / exhibitions.length) * 100)
     : 0
 
   // 이미지 파일 이름 추출
@@ -81,17 +70,28 @@ export default function ExhibitionListPage() {
     return photo?.thumb_url || photo?.blob_url || coverUrl
   }
 
-  // 전시장 삭제
-  const deleteExhibition = (id) => {
+  // 백엔드 전시장 삭제
+  const handleDelete = (id) => {
     const confirmed = window.confirm(
-      '이 전시장을 목록에서 삭제할까요?\n실제 서버 데이터는 삭제되지 않습니다.'
+      '이 전시장을 삭제할까요?\n삭제하면 서버에서도 삭제됩니다.'
     )
 
     if (!confirmed) return
 
-    setHiddenIds((prev) => [
-      ...new Set([...prev, String(id)])
-    ])
+    deleteMutation.mutate(id, {
+      onError: (error) => {
+        console.error('전시장 삭제 실패:', error)
+
+        alert(
+          error.response?.data?.detail ||
+          error.response?.data?.message ||
+          '전시장 삭제에 실패했어요.'
+        )
+      },
+      onSuccess: () => {
+        alert('전시장이 삭제되었습니다.')
+      },
+    })
   }
 
   return (
@@ -119,7 +119,7 @@ export default function ExhibitionListPage() {
             <div className="mb-1 flex justify-between text-xs text-stone-400">
               <span>방문한 전시장</span>
               <span>
-                {visited.length}/{visibleExhibitions.length}
+                {visited.length}/{exhibitions.length}
               </span>
             </div>
 
@@ -145,7 +145,7 @@ export default function ExhibitionListPage() {
         )}
 
         {/* 전시장이 없을 때 */}
-        {!isLoading && !isError && visibleExhibitions.length === 0 && (
+        {!isLoading && !isError && exhibitions.length === 0 && (
           <div className="rounded-2xl border border-dashed border-stone-600 py-20 text-center">
             <p className="mb-4 text-stone-300">
               아직 열린 전시장이 없어요.
@@ -162,7 +162,7 @@ export default function ExhibitionListPage() {
 
         {/* 전시장 목록 */}
         <div className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] justify-items-center gap-x-8 gap-y-16">
-          {visibleExhibitions.map((exhibition) => (
+          {exhibitions.map((exhibition) => (
             <div
               key={exhibition.id}
               className="flex flex-col items-center"
@@ -180,10 +180,11 @@ export default function ExhibitionListPage() {
               {/* 삭제 버튼 */}
               <button
                 type="button"
-                onClick={() => deleteExhibition(exhibition.id)}
-                className="mt-3 rounded-md border border-red-400/40 px-4 py-1.5 text-xs text-red-300 transition hover:bg-red-500/20 hover:text-red-200"
+                onClick={() => handleDelete(exhibition.id)}
+                disabled={deleteMutation.isPending}
+                className="mt-3 rounded-md border border-red-400/40 px-4 py-1.5 text-xs text-red-300 transition hover:bg-red-500/20 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                전시장 삭제
+                {deleteMutation.isPending ? '삭제 중...' : '전시장 삭제'}
               </button>
             </div>
           ))}
